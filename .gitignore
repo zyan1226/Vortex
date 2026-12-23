@@ -1,0 +1,94 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+/app/release/
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+# Unmatched build directories across root and all modules
+build/
+
+# Gradle files
+.gradle/
+.gradletasknamecache
+gradle-app.setting
+
+# Kotlin daemon & sessions
+.kotlin/
+
+# Local configuration file (SDK path, etc.)
+local.properties
+
+# Signing / Keystore files & local secrets
+*.jks
+*.keystore
+*.p12
+*.pk8
+keystore.properties
+signing.properties
+secrets.properties
+
+# ProGuard / R8 generated files
+proguard/
+
+# Log files & crash/memory dumps
+*.log
+*.hprof
+hs_err_pid*
+replay_pid*
+
+# Android Studio / IntelliJ IDEA
+*.iml
+*.ipr
+*.iws
+/.idea/caches/
+/.idea/libraries/
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/tasks.xml
+/.idea/shelf/
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/deviceManager.xml
+/.idea/usage.statistics.xml
+/.idea/httpRequests/
+/.idea/dictionaries/
+/.idea/dataSources/
+/.idea/dataSources.local.xml
+/.idea/caches.xml
+
+# Android Profiling & Captures
+captures/
+
+# External native build (NDK / CMake)
+.externalNativeBuild/
+.cxx/
+
+# Version control / Editor temporary files
+.vscode/
+*.swp
+*.swo
+*.orig
+*.bak
+*.tmp
+*~
+
+# OS-specific files
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
