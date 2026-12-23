@@ -7,6 +7,10 @@
 
 **Vortex** 是一款面向 Android 开发与位置调试场景的开源模拟定位应用，基于 Jetpack Compose 与高德地图轻量版 SDK 构建。无需 Root，通过系统「开发者选项」即可持续向系统注入模拟位置坐标。
 
+![Screenshot](https://files.seeusercontent.com/2026/12/23/fQ6s/Screenshot_2026-12-23-17-28-23-0.jpg)
+
+![Screenshot](https://files.seeusercontent.com/2026/12/23/yt6C/Screenshot_2026-12-23-17-29-16-0.jpg)
+
 ## 核心功能
 
 - **系统级前台位置模拟**
@@ -42,7 +46,7 @@ cd Vortex
 
 ### 2. 配置本地密钥
 
-复制配置模板为 `secrets.properties`（该文件已在 `.gitignore` 中忽略，不会被提交）：
+复制配置模板为 `secrets.properties`：
 
 ```bash
 cp secrets.properties.example secrets.properties
