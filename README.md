@@ -134,3 +134,13 @@ Vortex/
 本项目源代码基于 [Apache License 2.0](LICENSE) 许可协议开源。
 
 > **第三方组件说明**：`app/libs/` 目录下的高德地图轻量版 Android SDK（`Lite3DMap_*.jar`）版权归高德软件有限公司所有，**不包含**在本项目的 Apache-2.0 授权范围内；使用、修改或分发相关组件时请遵守高德开放平台服务条款。
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=zyan1226%2Fvortex&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=zyan1226/vortex&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=zyan1226/vortex&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=zyan1226/vortex&type=date&legend=top-left" />
+ </picture>
+</a>
