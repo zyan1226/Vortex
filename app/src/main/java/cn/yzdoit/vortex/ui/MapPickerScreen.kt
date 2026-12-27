@@ -1,6 +1,8 @@
 package cn.yzdoit.vortex.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -13,15 +15,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,7 +44,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,13 +74,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +109,8 @@ import cn.yzdoit.vortex.ui.components.VortexInputField
 import cn.yzdoit.vortex.ui.components.VortexPrimaryPillButton
 import cn.yzdoit.vortex.ui.components.VortexSecondaryPillButton
 import cn.yzdoit.vortex.ui.components.VortexStatusDot
+import cn.yzdoit.vortex.ui.components.rememberReduceMotionEnabled
+import cn.yzdoit.vortex.ui.theme.tabular
 import cn.yzdoit.vortex.ui.theme.vortexColors
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
@@ -120,8 +139,9 @@ private const val MAP_PICKER_TAG = "MapPickerScreen"
 private const val DEFAULT_MAP_ZOOM = 16f
 private const val REAL_LOCATION_COLOR = 0xFF1A73E8.toInt()
 private const val REAL_LOCATION_HALO_COLOR = 0x381A73E8
-private const val MOCK_LOCATION_COLOR = 0xFFE65100.toInt()
-private const val MOCK_LOCATION_HALO_COLOR = 0x38E65100
+private const val MOCK_LOCATION_COLOR = 0xFFD84315.toInt()
+private const val MOCK_LOCATION_HALO_COLOR = 0x38D84315
+private const val MAX_QUICK_JUMP_FAVORITES = 10
 
 private fun hasAnyLocationPermission(context: Context): Boolean {
     val fineGranted = ContextCompat.checkSelfPermission(
@@ -133,6 +153,11 @@ private fun hasAnyLocationPermission(context: Context): Boolean {
         Manifest.permission.ACCESS_COARSE_LOCATION
     ) == PackageManager.PERMISSION_GRANTED
     return fineGranted || coarseGranted
+}
+
+private fun copyCoordinateToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("WGS-84 坐标", text))
 }
 
 private fun createLocationDotDescriptor(
@@ -178,10 +203,15 @@ fun MapPickerScreen(
     onBack: () -> Unit,
     onConfirmPick: (wgs84Lat: Double, wgs84Lng: Double, startImmediately: Boolean) -> Unit,
     shouldRenderMap: Boolean = true,
-    isBackEnabled: Boolean = true
+    isBackEnabled: Boolean = true,
+    showBackButton: Boolean = true,
+    bottomOverlayPadding: Dp = 0.dp,
+    applyNavigationBarPadding: Boolean = true
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val haptics = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotionEnabled()
 
     remember(context) {
         AmapSdkInitializer.ensureInitialized(context.applicationContext)
@@ -236,6 +266,9 @@ fun MapPickerScreen(
     }
     val isInChina = remember(selectedGcj02) {
         !CoordinateTransform.isOutOfChina(selectedGcj02.latitude, selectedGcj02.longitude)
+    }
+    val quickJumpFavorites = remember(favorites) {
+        favorites.take(MAX_QUICK_JUMP_FAVORITES)
     }
 
     val deviceLocationClient = remember(context) { DeviceLocationClient(context) }
@@ -363,7 +396,7 @@ fun MapPickerScreen(
 
     LaunchedEffect(locationStatusNotice) {
         if (locationStatusNotice != null) {
-            delay(4000L)
+            delay(3600L)
             locationStatusNotice = null
         }
     }
@@ -564,10 +597,31 @@ fun MapPickerScreen(
     }
 
     val pinLiftOffset by animateDpAsState(
-        targetValue = if (isCameraMoving) (-6).dp else 0.dp,
+        targetValue = if (isCameraMoving && !reduceMotion) (-10).dp else 0.dp,
+        animationSpec = if (reduceMotion) {
+            tween(0)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
         label = "pinLiftOffset"
     )
+    val groundHaloScale by animateFloatAsState(
+        targetValue = if (isCameraMoving && !reduceMotion) 1.6f else 1f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 180),
+        label = "groundHaloScale"
+    )
+    val groundHaloAlpha by animateFloatAsState(
+        targetValue = if (isCameraMoving) 0.16f else 0.28f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 180),
+        label = "groundHaloAlpha"
+    )
+
     val colors = MaterialTheme.vortexColors
+    val floatingBorder = if (colors.isDark) BorderStroke(1.dp, colors.borderSubtle) else null
+    val floatingShadow = if (colors.isDark) 2.dp else 5.dp
 
     Box(
         modifier = Modifier
@@ -584,7 +638,12 @@ fun MapPickerScreen(
                 onMarkAutoCenteredToReal = { hasAutoCenteredToReal = true },
                 onMarkUserInteracted = { hasUserInteracted = true },
                 onCameraMovingChange = { isCameraMoving = it },
-                onSelectedGcj02Change = { selectedGcj02 = it },
+                onSelectedGcj02Change = { point ->
+                    selectedGcj02 = point
+                    if (hasUserInteracted) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
                 onMapClickDismissUi = {
                     focusManager.clearFocus()
                     showSearchResults = false
@@ -607,17 +666,35 @@ fun MapPickerScreen(
             )
         }
 
+        // Centered map loading placeholder
         AnimatedVisibility(
             visible = !isMapReady,
             enter = EnterTransition.None,
-            exit = fadeOut(animationSpec = tween(durationMillis = 260)),
+            exit = fadeOut(animationSpec = tween(durationMillis = if (reduceMotion) 100 else 260)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.canvas)
-            )
+                    .background(colors.canvas),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.5.dp,
+                        color = colors.brandBlue,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "正在加载地图…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
 
         // Center ground dot + pin whose tip aligns precisely with the map center
@@ -625,9 +702,13 @@ fun MapPickerScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(10.dp)
+                    .size(12.dp)
+                    .graphicsLayer {
+                        scaleX = groundHaloScale
+                        scaleY = groundHaloScale
+                    }
                     .clip(CircleShape)
-                    .background(colors.brandBlue.copy(alpha = 0.25f))
+                    .background(colors.brandBlue.copy(alpha = groundHaloAlpha))
             )
             Box(
                 modifier = Modifier
@@ -652,6 +733,7 @@ fun MapPickerScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -659,8 +741,8 @@ fun MapPickerScreen(
             Surface(
                 shape = CircleShape,
                 color = colors.cardSurface,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                shadowElevation = 4.dp,
+                border = floatingBorder,
+                shadowElevation = floatingShadow,
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -672,12 +754,16 @@ fun MapPickerScreen(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_arrow_back),
-                            contentDescription = "返回",
-                            tint = colors.textPrimary
-                        )
+                    if (showBackButton) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_arrow_back),
+                                contentDescription = "返回",
+                                tint = colors.textPrimary
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(16.dp))
                     }
 
                     Icon(
@@ -748,130 +834,169 @@ fun MapPickerScreen(
                 }
             }
 
-            if (isMockRunning && !showSearchResults) {
-                Row(
+            // Horizontally scrollable quick-jump chips (mock, real, and favorites)
+            if (!showSearchResults && (isMockRunning || quickJumpFavorites.isNotEmpty())) {
+                LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    contentPadding = PaddingValues(horizontal = 2.dp)
                 ) {
-                    activeMockGcj02?.let { mockPoint ->
+                    if (isMockRunning) {
+                        activeMockGcj02?.let { mockPoint ->
+                            item(key = "quick_mock") {
+                                Surface(
+                                    onClick = {
+                                        hasUserInteracted = true
+                                        moveToPoint(mockPoint, animate = true)
+                                    },
+                                    shape = CircleShape,
+                                    color = colors.cardSurface,
+                                    border = floatingBorder,
+                                    shadowElevation = if (colors.isDark) 1.dp else 3.dp,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .heightIn(min = 34.dp)
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        VortexStatusDot(
+                                            color = colors.mapMockOrange,
+                                            size = 8.dp
+                                        )
+                                        Text(
+                                            text = "模拟位置",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "quick_real") {
+                            Surface(
+                                onClick = {
+                                    hasUserInteracted = true
+                                    val realPoint = realDeviceGcj02
+                                    if (realPoint != null) {
+                                        moveToPoint(realPoint, animate = true)
+                                    } else {
+                                        triggerLocateRealDevice()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = colors.cardSurface,
+                                border = floatingBorder,
+                                shadowElevation = if (colors.isDark) 1.dp else 3.dp,
+                                tonalElevation = 0.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isLocatingRealDevice) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.5.dp,
+                                            color = colors.brandBlue,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                    } else {
+                                        VortexStatusDot(
+                                            color = colors.mapRealBlue,
+                                            size = 8.dp
+                                        )
+                                    }
+                                    Text(
+                                        text = when {
+                                            isLocatingRealDevice -> "真实位置…"
+                                            realDeviceGcj02 != null -> "真实位置"
+                                            else -> "真实位置(重试)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    items(items = quickJumpFavorites, key = { it.id }) { fav ->
+                        val isSelected = matchedFavorite?.id == fav.id
                         Surface(
                             onClick = {
                                 hasUserInteracted = true
-                                moveToPoint(mockPoint, animate = true)
+                                focusManager.clearFocus()
+                                val target = CoordinateTransform.wgs84ToGcj02(
+                                    fav.latitude,
+                                    fav.longitude
+                                )
+                                skipNextGeocode = true
+                                resolvedTitle = fav.name
+                                resolvedAddress = fav.address.takeIf { it.isNotBlank() }
+                                moveToPoint(target, animate = true)
                             },
                             shape = CircleShape,
-                            color = colors.cardSurface,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            shadowElevation = 3.dp,
+                            color = if (isSelected) colors.statusAmberSoft else colors.cardSurface,
+                            border = if (isSelected) {
+                                BorderStroke(1.dp, colors.statusAmber.copy(alpha = 0.35f))
+                            } else {
+                                floatingBorder
+                            },
+                            shadowElevation = if (colors.isDark) 1.dp else 3.dp,
                             tonalElevation = 0.dp
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                VortexStatusDot(
-                                    color = androidx.compose.ui.graphics.Color(MOCK_LOCATION_COLOR),
-                                    size = 8.dp
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_star),
+                                    contentDescription = null,
+                                    tint = colors.statusAmber,
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = "模拟位置",
+                                    text = fav.name,
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = colors.textPrimary
+                                    color = if (isSelected) colors.statusAmber else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp)
                                 )
                             }
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            hasUserInteracted = true
-                            val realPoint = realDeviceGcj02
-                            if (realPoint != null) {
-                                moveToPoint(realPoint, animate = true)
-                            } else {
-                                triggerLocateRealDevice()
-                            }
-                        },
-                        shape = CircleShape,
-                        color = colors.cardSurface,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                        shadowElevation = 3.dp,
-                        tonalElevation = 0.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isLocatingRealDevice) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 1.5.dp,
-                                    color = colors.brandBlue,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                            } else {
-                                VortexStatusDot(
-                                    color = androidx.compose.ui.graphics.Color(REAL_LOCATION_COLOR),
-                                    size = 8.dp
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    isLocatingRealDevice -> "真实位置…"
-                                    realDeviceGcj02 != null -> "真实位置"
-                                    else -> "真实位置(重试)"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textPrimary
-                            )
                         }
                     }
                 }
             }
 
-            if (!isMapReady) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.cardSurface,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    shadowElevation = 4.dp,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = colors.brandBlue,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "正在加载地图…",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-            }
-
-            locationStatusNotice?.let { notice ->
+            AnimatedVisibility(
+                visible = locationStatusNotice != null,
+                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
                 Surface(
                     shape = CircleShape,
                     color = colors.darkPill,
                     shadowElevation = 4.dp,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                    tonalElevation = 0.dp
                 ) {
                     Text(
-                        text = notice,
+                        text = locationStatusNotice.orEmpty(),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onDarkPill,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
@@ -879,12 +1004,16 @@ fun MapPickerScreen(
                 }
             }
 
-            if (showSearchResults && (isSearching || searchError != null || searchResults.isNotEmpty() || searchQuery.isNotBlank())) {
+            AnimatedVisibility(
+                visible = showSearchResults && (isSearching || searchError != null || searchResults.isNotEmpty() || searchQuery.isNotBlank()),
+                enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
+            ) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = colors.cardSurface,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    shadowElevation = 8.dp,
+                    border = floatingBorder,
+                    shadowElevation = if (colors.isDark) 4.dp else 8.dp,
                     tonalElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -893,7 +1022,7 @@ fun MapPickerScreen(
                     when {
                         searchError != null -> {
                             Text(
-                                text = searchError ?: "",
+                                text = searchError.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.statusRed,
                                 modifier = Modifier.padding(16.dp)
@@ -937,6 +1066,7 @@ fun MapPickerScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
                                             .clickable {
                                                 val p = tip.point ?: return@clickable
                                                 hasUserInteracted = true
@@ -1011,338 +1141,379 @@ fun MapPickerScreen(
             }
         }
 
-        // Right-side map controls
+        // Collision-free bottom anchor: right-side map controls stacked directly above selection card
         Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (isSatellite) colors.brandBlueSoft else colors.cardSurface,
-                border = BorderStroke(
-                    1.dp,
-                    if (isSatellite) colors.brandBlue.copy(alpha = 0.3f) else colors.borderSubtle
-                ),
-                shadowElevation = 4.dp,
-                tonalElevation = 0.dp
-            ) {
-                IconButton(
-                    onClick = {
-                        val nextSatellite = !isSatellite
-                        isSatellite = nextSatellite
-                        runCatching {
-                            aMapState?.mapType = if (nextSatellite) {
-                                AMap.MAP_TYPE_SATELLITE
-                            } else {
-                                AMap.MAP_TYPE_NORMAL
-                            }
-                        }
-                    }
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_layers),
-                        contentDescription = if (isSatellite) "切换标准地图" else "切换卫星地图",
-                        tint = if (isSatellite) colors.brandBlue else colors.textPrimary
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.cardSurface,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                shadowElevation = 4.dp,
-                tonalElevation = 0.dp
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(
-                        onClick = {
-                            runCatching {
-                                aMapState?.animateCamera(CameraUpdateFactory.zoomIn())
-                            }
-                        }
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_add),
-                            contentDescription = "放大",
-                            tint = colors.textPrimary
-                        )
-                    }
-                    HorizontalDivider(
-                        modifier = Modifier.width(28.dp),
-                        thickness = 0.75.dp,
-                        color = colors.dividerHairline
-                    )
-                    IconButton(
-                        onClick = {
-                            runCatching {
-                                aMapState?.animateCamera(CameraUpdateFactory.zoomOut())
-                            }
-                        }
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_remove),
-                            contentDescription = "缩小",
-                            tint = colors.textPrimary
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.cardSurface,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                shadowElevation = 4.dp,
-                tonalElevation = 0.dp
-            ) {
-                IconButton(
-                    onClick = {
-                        hasUserInteracted = true
-                        triggerLocateRealDevice()
-                    }
-                ) {
-                    if (isLocatingRealDevice) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = colors.brandBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_center_focus),
-                            contentDescription = "定位到真实位置",
-                            tint = colors.textPrimary
-                        )
-                    }
-                }
-            }
-        }
-
-        // Bottom floating selection sheet card
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = colors.cardSurface,
-            border = BorderStroke(1.dp, colors.borderSubtle),
-            shadowElevation = 8.dp,
-            tonalElevation = 0.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Subtle drag handle pill
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .size(width = 32.dp, height = 3.5.dp)
-                        .clip(CircleShape)
-                        .background(colors.borderSubtle)
+                .widthIn(max = 560.dp)
+                .then(
+                    if (applyNavigationBarPadding) {
+                        Modifier.navigationBarsPadding()
+                    } else {
+                        Modifier
+                    }
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                .padding(bottom = bottomOverlayPadding)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Right-aligned map controls anchored above the selection sheet
+            Column(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .padding(end = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSatellite) colors.brandBlueSoft else colors.cardSurface,
+                    border = if (isSatellite) {
+                        BorderStroke(1.dp, colors.brandBlue.copy(alpha = 0.32f))
+                    } else {
+                        floatingBorder
+                    },
+                    shadowElevation = floatingShadow,
+                    tonalElevation = 0.dp
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = resolvedTitle ?: "拖动地图或点击位置选点",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 17.sp
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (isResolvingAddress) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = colors.brandBlue,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                    IconButton(
+                        onClick = {
+                            val nextSatellite = !isSatellite
+                            isSatellite = nextSatellite
+                            runCatching {
+                                aMapState?.mapType = if (nextSatellite) {
+                                    AMap.MAP_TYPE_SATELLITE
+                                } else {
+                                    AMap.MAP_TYPE_NORMAL
+                                }
                             }
-                        }
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_layers),
+                            contentDescription = if (isSatellite) "切换标准地图" else "切换卫星地图",
+                            tint = if (isSatellite) colors.brandBlue else colors.textPrimary
+                        )
+                    }
+                }
 
-                        if (!resolvedAddress.isNullOrBlank()) {
-                            Text(
-                                text = resolvedAddress ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.cardSurface,
+                    border = floatingBorder,
+                    shadowElevation = floatingShadow,
+                    tonalElevation = 0.dp
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IconButton(
+                            onClick = {
+                                runCatching {
+                                    aMapState?.animateCamera(CameraUpdateFactory.zoomIn())
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_add),
+                                contentDescription = "放大",
+                                tint = colors.textPrimary
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.width(28.dp),
+                            thickness = 0.75.dp,
+                            color = colors.dividerHairline
+                        )
+                        IconButton(
+                            onClick = {
+                                runCatching {
+                                    aMapState?.animateCamera(CameraUpdateFactory.zoomOut())
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_remove),
+                                contentDescription = "缩小",
+                                tint = colors.textPrimary
                             )
                         }
                     }
-
-                    VortexCircleIconButton(
-                        iconRes = if (matchedFavorite != null) {
-                            R.drawable.ic_star
-                        } else {
-                            R.drawable.ic_star_border
-                        },
-                        contentDescription = if (matchedFavorite != null) "取消收藏" else "收藏当前位置",
-                        onClick = {
-                            if (matchedFavorite != null) {
-                                onRemoveFavorite(matchedFavorite.id)
-                                locationStatusNotice = "已取消收藏：${matchedFavorite.name}"
-                            } else {
-                                favoriteNameInput = resolvedTitle?.takeIf { it.isNotBlank() }
-                                    ?: resolvedAddress?.takeIf {
-                                        it.isNotBlank() && !it.startsWith("未能解析")
-                                    }
-                                    ?: "收藏点 ${CoordinateParser.formatCoordinate(selectedWgs84.latitude)}, " +
-                                        CoordinateParser.formatCoordinate(selectedWgs84.longitude)
-                                showFavoriteDialog = true
-                            }
-                        },
-                        size = 40.dp,
-                        iconSize = 20.dp,
-                        containerColor = if (matchedFavorite != null) {
-                            colors.statusAmberSoft
-                        } else {
-                            colors.cardSurface
-                        },
-                        borderColor = if (matchedFavorite != null) {
-                            androidx.compose.ui.graphics.Color(0xFFF59E0B).copy(alpha = 0.35f)
-                        } else {
-                            colors.borderSubtle
-                        },
-                        iconTint = if (matchedFavorite != null) {
-                            androidx.compose.ui.graphics.Color(0xFFF59E0B)
-                        } else {
-                            colors.textSecondary
-                        }
-                    )
                 }
 
-                // Coordinate summary card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = colors.pillSurface,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    color = colors.cardSurface,
+                    border = floatingBorder,
+                    shadowElevation = floatingShadow,
+                    tonalElevation = 0.dp
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    IconButton(
+                        onClick = {
+                            hasUserInteracted = true
+                            triggerLocateRealDevice()
+                        },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = colors.brandBlueSoft
-                            ) {
-                                Text(
-                                    text = "WGS-84",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = colors.brandBlue,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Text(
-                                text = "${CoordinateParser.formatCoordinate(selectedWgs84.latitude)}, " +
-                                    CoordinateParser.formatCoordinate(selectedWgs84.longitude),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        if (isLocatingRealDevice) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = colors.brandBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_center_focus),
+                                contentDescription = "定位到真实位置",
+                                tint = colors.textPrimary
                             )
                         }
+                    }
+                }
+            }
 
-                        if (isInChina) {
+            // Bottom floating selection card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.cardSurface,
+                border = floatingBorder,
+                shadowElevation = if (colors.isDark) 4.dp else 8.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = tween(durationMillis = 200))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = resolvedTitle ?: "拖动地图或点击位置选点",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 17.sp
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isResolvingAddress) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = colors.brandBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+
+                            if (!resolvedAddress.isNullOrBlank()) {
+                                Text(
+                                    text = resolvedAddress.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        VortexCircleIconButton(
+                            iconRes = if (matchedFavorite != null) {
+                                R.drawable.ic_star
+                            } else {
+                                R.drawable.ic_star_border
+                            },
+                            contentDescription = if (matchedFavorite != null) "取消收藏" else "收藏当前位置",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (matchedFavorite != null) {
+                                    onRemoveFavorite(matchedFavorite.id)
+                                    locationStatusNotice = "已取消收藏：${matchedFavorite.name}"
+                                } else {
+                                    favoriteNameInput = resolvedTitle?.takeIf { it.isNotBlank() }
+                                        ?: resolvedAddress?.takeIf {
+                                            it.isNotBlank() && !it.startsWith("未能解析")
+                                        }
+                                        ?: "收藏点 ${CoordinateParser.formatCoordinate(selectedWgs84.latitude)}, " +
+                                            CoordinateParser.formatCoordinate(selectedWgs84.longitude)
+                                    showFavoriteDialog = true
+                                }
+                            },
+                            size = 40.dp,
+                            iconSize = 20.dp,
+                            containerColor = if (matchedFavorite != null) {
+                                colors.statusAmberSoft
+                            } else {
+                                colors.cardSurface
+                            },
+                            borderColor = if (matchedFavorite != null) {
+                                colors.statusAmber.copy(alpha = 0.35f)
+                            } else {
+                                colors.borderSubtle
+                            },
+                            iconTint = if (matchedFavorite != null) {
+                                colors.statusAmber
+                            } else {
+                                colors.textSecondary
+                            }
+                        )
+                    }
+
+                    // Coordinate summary strip (borderless tonal container, zero nested borders)
+                    val wgsText = "${CoordinateParser.formatCoordinate(selectedWgs84.latitude)}, " +
+                        CoordinateParser.formatCoordinate(selectedWgs84.longitude)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.pillSurface,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = colors.cardSurface
+                                        color = colors.brandBlueSoft
                                     ) {
                                         Text(
-                                            text = "GCJ-02",
+                                            text = "WGS-84",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 10.sp
                                             ),
-                                            color = colors.textSecondary,
+                                            color = colors.brandBlue,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                     Text(
-                                        text = "${CoordinateParser.formatCoordinate(selectedGcj02.latitude)}, " +
-                                            CoordinateParser.formatCoordinate(selectedGcj02.longitude),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace
-                                        ),
-                                        color = colors.textSecondary,
+                                        text = wgsText,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.SemiBold
+                                        ).tabular(),
+                                        color = colors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = "已纠偏",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.5.sp
-                                    ),
-                                    color = colors.textMuted
+
+                                if (isInChina) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = colors.cardSurface
+                                            ) {
+                                                Text(
+                                                    text = "GCJ-02",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 10.sp
+                                                    ),
+                                                    color = colors.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = "${CoordinateParser.formatCoordinate(selectedGcj02.latitude)}, " +
+                                                    CoordinateParser.formatCoordinate(selectedGcj02.longitude),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = FontFamily.Monospace
+                                                ).tabular(),
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "已纠偏",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted,
+                                            modifier = Modifier.padding(start = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    copyCoordinateToClipboard(context, wgsText)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    locationStatusNotice = "已复制 WGS-84 坐标"
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_copy),
+                                    contentDescription = "复制 WGS-84 坐标",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    VortexSecondaryPillButton(
-                        text = "仅填入坐标",
-                        onClick = {
-                            onConfirmPick(selectedWgs84.latitude, selectedWgs84.longitude, false)
-                        },
-                        height = 48.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    VortexPrimaryPillButton(
-                        text = if (isMockRunning) "拾取并更新模拟" else "拾取并模拟",
-                        onClick = {
-                            onConfirmPick(selectedWgs84.latitude, selectedWgs84.longitude, true)
-                        },
-                        height = 48.dp,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        VortexSecondaryPillButton(
+                            text = "仅填入",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onConfirmPick(selectedWgs84.latitude, selectedWgs84.longitude, false)
+                            },
+                            height = 48.dp,
+                            modifier = Modifier.weight(0.9f)
+                        )
+                        VortexPrimaryPillButton(
+                            text = if (isMockRunning) "更新模拟" else "开始模拟",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                locationStatusNotice = if (isMockRunning) "已更新模拟位置" else "已开始模拟位置"
+                                onConfirmPick(selectedWgs84.latitude, selectedWgs84.longitude, true)
+                            },
+                            height = 48.dp,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                    }
                 }
             }
         }
@@ -1351,9 +1522,23 @@ fun MapPickerScreen(
             val validAddress = resolvedAddress
                 ?.takeIf { it.isNotBlank() && !it.startsWith("未能解析") }
                 .orEmpty()
+            val saveAction = {
+                val trimmedName = favoriteNameInput.trim()
+                if (trimmedName.isNotEmpty()) {
+                    onAddFavorite(
+                        trimmedName,
+                        validAddress,
+                        selectedWgs84.latitude,
+                        selectedWgs84.longitude
+                    )
+                    showFavoriteDialog = false
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    locationStatusNotice = "已收藏：$trimmedName"
+                }
+            }
             AlertDialog(
                 onDismissRequest = { showFavoriteDialog = false },
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(22.dp),
                 containerColor = colors.cardSurface,
                 tonalElevation = 0.dp,
                 title = {
@@ -1371,6 +1556,8 @@ fun MapPickerScreen(
                             label = "位置名称",
                             placeholder = "例如：公司、家",
                             monospace = false,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { saveAction() }),
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (validAddress.isNotBlank()) {
@@ -1385,7 +1572,6 @@ fun MapPickerScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = colors.pillSurface,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -1393,7 +1579,7 @@ fun MapPickerScreen(
                                     CoordinateParser.formatCoordinate(selectedWgs84.longitude),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = FontFamily.Monospace
-                                ),
+                                ).tabular(),
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                             )
@@ -1412,17 +1598,7 @@ fun MapPickerScreen(
                         text = "保存收藏",
                         enabled = favoriteNameInput.isNotBlank(),
                         height = 42.dp,
-                        onClick = {
-                            val trimmedName = favoriteNameInput.trim()
-                            onAddFavorite(
-                                trimmedName,
-                                validAddress,
-                                selectedWgs84.latitude,
-                                selectedWgs84.longitude
-                            )
-                            showFavoriteDialog = false
-                            locationStatusNotice = "已收藏：$trimmedName"
-                        }
+                        onClick = saveAction
                     )
                 }
             )

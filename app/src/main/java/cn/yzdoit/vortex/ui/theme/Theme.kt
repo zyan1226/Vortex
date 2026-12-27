@@ -1,5 +1,8 @@
 package cn.yzdoit.vortex.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -11,18 +14,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 @Immutable
 data class VortexExtendedColors(
+    val isDark: Boolean,
     val canvas: Color,
     val cardSurface: Color,
     val pillSurface: Color,
     val borderSubtle: Color,
     val dividerHairline: Color,
     val brandBlue: Color,
+    val onBrandBlue: Color,
     val brandBlueSoft: Color,
     val textPrimary: Color,
     val textSecondary: Color,
@@ -34,16 +42,20 @@ data class VortexExtendedColors(
     val statusAmber: Color,
     val statusAmberSoft: Color,
     val statusRed: Color,
-    val statusRedSoft: Color
+    val statusRedSoft: Color,
+    val mapRealBlue: Color,
+    val mapMockOrange: Color
 )
 
 private val LightVortexColors = VortexExtendedColors(
+    isDark = false,
     canvas = BgCanvasLight,
     cardSurface = BgPureLight,
     pillSurface = SurfacePillLight,
     borderSubtle = BorderSubtleLight,
     dividerHairline = DividerHairlineLight,
     brandBlue = BrandBlueLight,
+    onBrandBlue = OnBrandBlueLight,
     brandBlueSoft = BrandBlueSoftLight,
     textPrimary = TextPrimaryLight,
     textSecondary = TextSecondaryLight,
@@ -55,16 +67,20 @@ private val LightVortexColors = VortexExtendedColors(
     statusAmber = StatusAmberLight,
     statusAmberSoft = StatusAmberSoftLight,
     statusRed = StatusRedLight,
-    statusRedSoft = StatusRedSoftLight
+    statusRedSoft = StatusRedSoftLight,
+    mapRealBlue = MapRealBlueLight,
+    mapMockOrange = MapMockOrangeLight
 )
 
 private val DarkVortexColors = VortexExtendedColors(
+    isDark = true,
     canvas = BgCanvasDark,
     cardSurface = BgPureDark,
     pillSurface = SurfacePillDark,
     borderSubtle = BorderSubtleDark,
     dividerHairline = DividerHairlineDark,
     brandBlue = BrandBlueDark,
+    onBrandBlue = OnBrandBlueDark,
     brandBlueSoft = BrandBlueSoftDark,
     textPrimary = TextPrimaryDark,
     textSecondary = TextSecondaryDark,
@@ -76,7 +92,9 @@ private val DarkVortexColors = VortexExtendedColors(
     statusAmber = StatusAmberDark,
     statusAmberSoft = StatusAmberSoftDark,
     statusRed = StatusRedDark,
-    statusRedSoft = StatusRedSoftDark
+    statusRedSoft = StatusRedSoftDark,
+    mapRealBlue = MapRealBlueDark,
+    mapMockOrange = MapMockOrangeDark
 )
 
 private val LocalVortexColors = staticCompositionLocalOf { LightVortexColors }
@@ -88,7 +106,7 @@ val MaterialTheme.vortexColors: VortexExtendedColors
 
 private val DarkColorScheme = darkColorScheme(
     primary = BrandBlueDark,
-    onPrimary = Color(0xFF0A192F),
+    onPrimary = OnBrandBlueDark,
     primaryContainer = BrandBlueSoftDark,
     onPrimaryContainer = BrandBlueDark,
     secondary = SurfacePillDark,
@@ -117,7 +135,7 @@ private val DarkColorScheme = darkColorScheme(
 
 private val LightColorScheme = lightColorScheme(
     primary = BrandBlueLight,
-    onPrimary = Color.White,
+    onPrimary = OnBrandBlueLight,
     primaryContainer = BrandBlueSoftLight,
     onPrimaryContainer = BrandBlueLight,
     secondary = SurfacePillLight,
@@ -144,6 +162,12 @@ private val LightColorScheme = lightColorScheme(
     inverseOnSurface = OnDarkPillLight
 )
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun VortexTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -159,6 +183,17 @@ fun VortexTheme(
 
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
     }
 
     CompositionLocalProvider(LocalVortexColors provides extendedColors) {
