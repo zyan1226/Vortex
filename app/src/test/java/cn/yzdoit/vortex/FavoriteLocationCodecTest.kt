@@ -90,4 +90,105 @@ class FavoriteLocationCodecTest {
         val far = FavoriteLocationCodec.findNearby(favs, 39.910000, 116.399000)
         assertNull(far)
     }
+
+    @Test
+    fun encodePretty_roundTripsEmptyAndSpecialChars() {
+        assertEquals("[]", FavoriteLocationCodec.encodePretty(emptyList()))
+
+        val items = listOf(
+            FavoriteLocation(
+                id = "p-1",
+                name = "总部 \"B座\" \\ 楼",
+                address = "深圳市南山区\n科技园\t2栋",
+                latitude = 22.543096,
+                longitude = 114.057865,
+                createdAtMillis = 1700000010000L
+            ),
+            FavoriteLocation(
+                id = "p-2",
+                name = "Tokyo Tower",
+                address = "Minato City, Tokyo",
+                latitude = 35.658581,
+                longitude = 139.745433,
+                createdAtMillis = 1700000020000L
+            )
+        )
+
+        val pretty = FavoriteLocationCodec.encodePretty(items)
+        assertTrue(pretty.contains("\n"))
+        val decoded = FavoriteLocationCodec.decodeOrNull(pretty)
+        assertNotNull(decoded)
+        assertEquals(items, decoded)
+    }
+
+    @Test
+    fun decodeOrNull_distinguishesEmptyFromMalformedAndTrailingGarbage() {
+        assertEquals(emptyList<FavoriteLocation>(), FavoriteLocationCodec.decodeOrNull("[]"))
+        assertEquals(emptyList<FavoriteLocation>(), FavoriteLocationCodec.decodeOrNull("  [ ]  "))
+        assertNull(FavoriteLocationCodec.decodeOrNull(null))
+        assertNull(FavoriteLocationCodec.decodeOrNull("   "))
+        assertNull(FavoriteLocationCodec.decodeOrNull("{not-an-array}"))
+        assertNull(FavoriteLocationCodec.decodeOrNull("[{\"id\":\"1\""))
+        assertNull(FavoriteLocationCodec.decodeOrNull("[] extra"))
+        assertNull(
+            FavoriteLocationCodec.decodeOrNull(
+                "[{\"id\":\"ok\",\"name\":\"A\",\"address\":\"\",\"latitude\":39.9,\"longitude\":116.4,\"createdAtMillis\":1}] trailing"
+            )
+        )
+    }
+
+    @Test
+    fun merge_deduplicatesByIdAndPlaceAndSortsDescending() {
+        val olderSameId = FavoriteLocation(
+            id = "same-id",
+            name = "旧名称",
+            address = "旧地址",
+            latitude = 39.908722,
+            longitude = 116.397499,
+            createdAtMillis = 100L
+        )
+        val newerSameId = FavoriteLocation(
+            id = "same-id",
+            name = "新名称",
+            address = "新地址",
+            latitude = 39.908722,
+            longitude = 116.397499,
+            createdAtMillis = 300L
+        )
+        val primaryPlace = FavoriteLocation(
+            id = "place-1",
+            name = "公司",
+            address = "海淀",
+            latitude = 39.980000,
+            longitude = 116.310000,
+            createdAtMillis = 200L
+        )
+        val dupPlaceFromSecondary = FavoriteLocation(
+            id = "place-2",
+            name = " 公司 ",
+            address = "海淀区",
+            latitude = 39.9800005,
+            longitude = 116.3099995,
+            createdAtMillis = 500L
+        )
+        val uniqueSecondary = FavoriteLocation(
+            id = "unique-2",
+            name = "家",
+            address = "浦东",
+            latitude = 31.239666,
+            longitude = 121.499809,
+            createdAtMillis = 400L
+        )
+
+        val merged = FavoriteLocationCodec.merge(
+            primary = listOf(olderSameId, primaryPlace),
+            secondary = listOf(newerSameId, dupPlaceFromSecondary, uniqueSecondary)
+        )
+
+        assertEquals(3, merged.size)
+        assertEquals("unique-2", merged[0].id)
+        assertEquals("same-id", merged[1].id)
+        assertEquals("新名称", merged[1].name)
+        assertEquals("place-1", merged[2].id)
+    }
 }

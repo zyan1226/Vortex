@@ -1,5 +1,6 @@
 package cn.yzdoit.vortex.ui.components
 
+import android.os.Build
 import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -10,6 +11,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,6 +25,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -37,7 +41,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -45,7 +48,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,14 +62,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -743,53 +757,216 @@ fun VortexBottomNavBar(
     items: List<VortexBottomNavItem>,
     selectedId: String,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdropLayer: GraphicsLayer? = null,
+    backdropRootOffset: Offset = Offset.Zero,
+    backdropInvalidation: () -> Int = { 0 }
 ) {
-    val colors = MaterialTheme.vortexColors
+    if (items.isEmpty()) return
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = colors.cardSurface,
-        tonalElevation = 0.dp
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(
-                thickness = 0.75.dp,
-                color = colors.dividerHairline
+    val colors = MaterialTheme.vortexColors
+    val density = LocalDensity.current
+    val isInEditMode = LocalView.current.isInEditMode
+    val reduceMotion = rememberReduceMotionEnabled()
+    val useLiveBlur = backdropLayer != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        !isInEditMode
+
+    var pillRootOffset by remember { mutableStateOf(Offset.Unspecified) }
+
+    val pillWidth = (112.dp * items.size + 10.dp).coerceAtMost(560.dp)
+    val blurRadiusPx = remember(density) { with(density) { 24.dp.toPx() } }
+
+    val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    val indicatorFraction by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else {
+            spring(dampingRatio = 0.78f, stiffness = 420f)
+        },
+        label = "glassNavIndicator"
+    )
+
+    val glassBaseColor = when {
+        colors.isDark && useLiveBlur -> Color(0xFF1C2028).copy(alpha = 0.64f)
+        colors.isDark -> Color(0xFF181C24).copy(alpha = 0.82f)
+        useLiveBlur -> Color(0xFFFDFEFF).copy(alpha = 0.66f)
+        else -> Color(0xFFFBFCFE).copy(alpha = 0.84f)
+    }
+
+    val glassSheenBrush = remember(colors.isDark) {
+        if (colors.isDark) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.14f),
+                0.42f to Color.White.copy(alpha = 0.04f),
+                1f to Color.Black.copy(alpha = 0.16f)
             )
+        } else {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.58f),
+                0.45f to Color.White.copy(alpha = 0.14f),
+                1f to Color(0xFFCBD5E1).copy(alpha = 0.16f)
+            )
+        }
+    }
+
+    val rimBorderBrush = remember(colors.isDark) {
+        if (colors.isDark) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.28f),
+                0.5f to Color.White.copy(alpha = 0.10f),
+                1f to Color.White.copy(alpha = 0.18f)
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.94f),
+                0.55f to Color.White.copy(alpha = 0.42f),
+                1f to Color(0xFF0F172A).copy(alpha = 0.10f)
+            )
+        }
+    }
+
+    val activeLensBrush = remember(colors.isDark) {
+        if (colors.isDark) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.16f),
+                1f to Color.White.copy(alpha = 0.09f)
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.92f),
+                1f to Color(0xFFF1F5FB).copy(alpha = 0.78f)
+            )
+        }
+    }
+
+    val activeLensBorderBrush = remember(colors.isDark) {
+        if (colors.isDark) {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.28f),
+                1f to Color.White.copy(alpha = 0.08f)
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.98f),
+                1f to Color(0xFF0F172A).copy(alpha = 0.06f)
+            )
+        }
+    }
+
+    val dockAmbientShadow = if (colors.isDark) Color(0x66000000) else Color(0x140F172A)
+    val dockSpotShadow = if (colors.isDark) Color(0x80000000) else Color(0x220F172A)
+    val lensAmbientShadow = if (colors.isDark) Color.Transparent else Color(0x0D0F172A)
+    val lensSpotShadow = if (colors.isDark) Color.Transparent else Color(0x1A2866C8)
+    val activeDotBorderColor = if (colors.isDark) {
+        Color(0xFF1C2028)
+    } else {
+        Color(0xFFFDFEFF)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(pillWidth)
+                .height(60.dp)
+                .onGloballyPositioned { pillRootOffset = it.positionInRoot() }
+                .shadow(
+                    elevation = 10.dp,
+                    shape = CircleShape,
+                    clip = false,
+                    ambientColor = dockAmbientShadow,
+                    spotColor = dockSpotShadow
+                )
+                .clip(CircleShape)
+        ) {
+            // Layer 1: Live GPU backdrop blur (API 31+ over Compose content only)
+            if (useLiveBlur) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            renderEffect = BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)
+                            clip = true
+                            shape = CircleShape
+                        }
+                        .drawBehind {
+                            backdropInvalidation()
+                            if (backdropLayer.size.width > 0 &&
+                                backdropLayer.size.height > 0 &&
+                                pillRootOffset != Offset.Unspecified
+                            ) {
+                                val delta = pillRootOffset - backdropRootOffset
+                                translate(left = -delta.x, top = -delta.y) {
+                                    drawLayer(backdropLayer)
+                                }
+                            }
+                        }
+                )
+            }
+
+            // Layer 2 & 3: Translucent glass tint + Liquid Glass specular sheen
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
-                contentAlignment = Alignment.Center
+                    .matchParentSize()
+                    .background(glassBaseColor)
+                    .background(glassSheenBrush)
+            )
+
+            // Interactive track with spring-animated sliding glass active lens
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(5.dp)
             ) {
+                val tabWidth = maxWidth / items.size
+                val tabWidthPx = with(density) { tabWidth.toPx() }
+
+                Box(
+                    modifier = Modifier
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            translationX = indicatorFraction * tabWidthPx
+                        }
+                        .shadow(
+                            elevation = if (colors.isDark) 0.dp else 2.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = lensAmbientShadow,
+                            spotColor = lensSpotShadow
+                        )
+                        .clip(CircleShape)
+                        .background(activeLensBrush)
+                        .border(0.75.dp, activeLensBorderBrush, CircleShape)
+                )
+
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
-                        .height(56.dp)
-                        .padding(horizontal = 24.dp)
+                        .fillMaxSize()
                         .selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     items.forEach { item ->
                         val isSelected = item.id == selectedId
                         val interactionSource = remember { MutableInteractionSource() }
-                        val indicatorColor by animateColorAsState(
-                            targetValue = if (isSelected) colors.brandBlueSoft else Color.Transparent,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "navIndicatorBg"
-                        )
                         val contentColor by animateColorAsState(
                             targetValue = if (isSelected) colors.brandBlue else colors.textSecondary,
                             animationSpec = tween(durationMillis = 180),
-                            label = "navContentColor"
+                            label = "glassNavContentColor"
                         )
 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .clip(CircleShape)
                                 .selectable(
                                     selected = isSelected,
                                     role = Role.Tab,
@@ -797,38 +974,58 @@ fun VortexBottomNavBar(
                                     indication = null,
                                     onClick = { onSelect(item.id) }
                                 )
-                                .pressScale(interactionSource, pressedScale = 0.94f),
+                                .pressScale(interactionSource, pressedScale = 0.95f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 60.dp, height = 36.dp)
-                                    .clip(CircleShape)
-                                    .background(indicatorColor),
-                                contentAlignment = Alignment.Center
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(
-                                    painter = painterResource(id = item.iconRes),
-                                    contentDescription = item.label,
-                                    tint = contentColor,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                if (item.showActiveDot) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 5.dp, end = 14.dp)
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.statusGreen)
-                                            .border(1.5.dp, colors.cardSurface, CircleShape)
+                                Box(
+                                    modifier = Modifier.size(width = 28.dp, height = 22.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = item.iconRes),
+                                        contentDescription = item.label,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    if (item.showActiveDot) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.statusGreen)
+                                                .border(1.5.dp, activeDotBorderColor, CircleShape)
+                                        )
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
             }
+
+            // Layer 4: Outer luminous specular rim border
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(1.dp, rimBorderBrush, CircleShape)
+            )
         }
     }
 }

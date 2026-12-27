@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,10 +68,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -98,8 +104,10 @@ import cn.yzdoit.vortex.mock.GeoCoordinate
 import cn.yzdoit.vortex.mock.MockLocationRepository
 import cn.yzdoit.vortex.mock.MockLocationService
 import cn.yzdoit.vortex.mock.MockLocationState
+import cn.yzdoit.vortex.mock.hasFavoriteExternalStoragePermission
 import cn.yzdoit.vortex.mock.isMockLocationAppSelected
 import cn.yzdoit.vortex.mock.openDeveloperSettings
+import cn.yzdoit.vortex.mock.openFavoriteExternalStorageSettings
 import cn.yzdoit.vortex.ui.components.VortexBottomNavBar
 import cn.yzdoit.vortex.ui.components.VortexBottomNavItem
 import cn.yzdoit.vortex.ui.components.VortexBrandMark
@@ -195,7 +203,16 @@ fun MockLocationScreen() {
     val favoriteStore = remember(context) { FavoriteLocationStore(context) }
 
     val mockState by MockLocationRepository.state.collectAsState()
-    var favorites by remember { mutableStateOf(favoriteStore.load()) }
+    val initialSync = remember(favoriteStore) { favoriteStore.sync() }
+    var favorites by remember { mutableStateOf(initialSync.favorites) }
+    var hasStoragePermission by remember { mutableStateOf(hasFavoriteExternalStoragePermission(context)) }
+    var pendingStorageFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialSync) {
+        if (initialSync.restoredCount > 0) {
+            snackbarHostState.showSnackbar("已从本地自动恢复 ${initialSync.restoredCount} 个收藏位置")
+        }
+    }
 
     var latInput by rememberSaveable {
         mutableStateOf(prefs.getString(KEY_LATITUDE, DEFAULT_LATITUDE) ?: DEFAULT_LATITUDE)
@@ -241,6 +258,28 @@ fun MockLocationScreen() {
             if (event == Lifecycle.Event.ON_RESUME) {
                 isMockAppSelected = isMockLocationAppSelected(context)
                 hasLocationPermission = hasAnyLocationPermission(context)
+                val grantedNow = hasFavoriteExternalStoragePermission(context)
+                hasStoragePermission = grantedNow
+                val syncResult = favoriteStore.sync()
+                favorites = syncResult.favorites
+                if (syncResult.restoredCount > 0) {
+                    pendingStorageFeedback = false
+                    scope.launch {
+                        snackbarHostState.showSnackbar("已从本地自动恢复 ${syncResult.restoredCount} 个收藏位置")
+                    }
+                } else if (pendingStorageFeedback && grantedNow) {
+                    pendingStorageFeedback = false
+                    scope.launch {
+                        val message = if (syncResult.favorites.isNotEmpty()) {
+                            "已开启本地持久化，收藏将自动同步"
+                        } else {
+                            "已开启本地持久化，重装不丢失收藏"
+                        }
+                        snackbarHostState.showSnackbar(message)
+                    }
+                } else if (pendingStorageFeedback) {
+                    pendingStorageFeedback = false
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -268,6 +307,48 @@ fun MockLocationScreen() {
             scope.launch {
                 snackbarHostState.showSnackbar("需要定位权限才能启动前台模拟位置服务")
             }
+        }
+    }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[Manifest.permission.READ_EXTERNAL_STORAGE] == true &&
+            results[Manifest.permission.WRITE_EXTERNAL_STORAGE] == true
+        hasStoragePermission = granted || hasFavoriteExternalStoragePermission(context)
+        val syncResult = favoriteStore.sync()
+        favorites = syncResult.favorites
+        scope.launch {
+            val message = when {
+                syncResult.restoredCount > 0 ->
+                    "已从本地自动恢复 ${syncResult.restoredCount} 个收藏位置"
+                hasStoragePermission && syncResult.favorites.isNotEmpty() ->
+                    "已开启本地持久化，收藏将自动同步"
+                hasStoragePermission ->
+                    "已开启本地持久化，重装不丢失收藏"
+                else ->
+                    "未授予存储权限，收藏暂仅保存在应用内"
+            }
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    fun requestStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pendingStorageFeedback = true
+            if (!openFavoriteExternalStorageSettings(context)) {
+                pendingStorageFeedback = false
+                scope.launch {
+                    snackbarHostState.showSnackbar("无法打开系统存储权限设置，请手动授予所有文件访问权限")
+                }
+            }
+        } else {
+            storagePermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
         }
     }
 
@@ -405,6 +486,10 @@ fun MockLocationScreen() {
         )
     }
 
+    val mockScrollState = rememberScrollState()
+    val mockBackdropLayer = rememberGraphicsLayer()
+    var mockBackdropRootOffset by remember { mutableStateOf(Offset.Zero) }
+
     Scaffold(
         containerColor = colors.canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -427,6 +512,15 @@ fun MockLocationScreen() {
                 VortexBottomNavBar(
                     items = navItems,
                     selectedId = selectedTab.id,
+                    backdropLayer = if (selectedTab == VortexTab.MOCK) mockBackdropLayer else null,
+                    backdropRootOffset = mockBackdropRootOffset,
+                    backdropInvalidation = {
+                        mockScrollState.value * 31 +
+                            mockScrollState.maxValue * 17 +
+                            favorites.size * 7 +
+                            mockState.injectedCount.hashCode() +
+                            (if (isMockAppSelected) 1 else 0)
+                    },
                     onSelect = { tabId ->
                         val target = if (tabId == VortexTab.MAP.id) VortexTab.MAP else VortexTab.MOCK
                         if (target != selectedTab) {
@@ -448,118 +542,133 @@ fun MockLocationScreen() {
         Box(modifier = Modifier.fillMaxSize()) {
             when (selectedTab) {
                 VortexTab.MOCK -> {
-                    MockLocationContent(
-                        mockState = mockState,
-                        isMockAppSelected = isMockAppSelected,
-                        favorites = favorites,
-                        latInput = latInput,
-                        lngInput = lngInput,
-                        altInput = altInput,
-                        accInput = accInput,
-                        latError = latError,
-                        lngError = lngError,
-                        altError = altError,
-                        accError = accError,
-                        bottomBarPadding = bottomBarPadding,
-                        isImeVisible = isImeVisible,
-                        onOpenDeveloperSettings = {
-                            if (!openDeveloperSettings(context)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned { mockBackdropRootOffset = it.positionInRoot() }
+                            .drawWithContent {
+                                mockBackdropLayer.record {
+                                    this@drawWithContent.drawContent()
+                                }
+                                drawLayer(mockBackdropLayer)
+                            }
+                    ) {
+                        MockLocationContent(
+                            mockState = mockState,
+                            isMockAppSelected = isMockAppSelected,
+                            hasStoragePermission = hasStoragePermission,
+                            favorites = favorites,
+                            latInput = latInput,
+                            lngInput = lngInput,
+                            altInput = altInput,
+                            accInput = accInput,
+                            latError = latError,
+                            lngError = lngError,
+                            altError = altError,
+                            accError = accError,
+                            bottomBarPadding = bottomBarPadding,
+                            isImeVisible = isImeVisible,
+                            scrollState = mockScrollState,
+                            onOpenDeveloperSettings = {
+                                if (!openDeveloperSettings(context)) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("无法打开系统设置，请手动进入开发者选项")
+                                    }
+                                }
+                            },
+                            onRequestStoragePermission = ::requestStoragePermission,
+                            onLatChange = { newValue ->
+                                val split = CoordinateParser.trySplitCoordinatePair(newValue)
+                                if (split != null) {
+                                    latInput = split.first
+                                    lngInput = split.second
+                                    latError = null
+                                    lngError = null
+                                } else {
+                                    latInput = newValue
+                                    latError = null
+                                }
+                            },
+                            onLngChange = { newValue ->
+                                val split = CoordinateParser.trySplitCoordinatePair(newValue)
+                                if (split != null) {
+                                    latInput = split.first
+                                    lngInput = split.second
+                                    latError = null
+                                    lngError = null
+                                } else {
+                                    lngInput = newValue
+                                    lngError = null
+                                }
+                            },
+                            onAltChange = { newValue ->
+                                altInput = newValue
+                                altError = null
+                            },
+                            onAccChange = { newValue ->
+                                accInput = newValue
+                                accError = null
+                            },
+                            onPasteCoordinates = ::handlePasteFromClipboard,
+                            onToggleFavoriteForInputs = ::handleToggleFavoriteForInputs,
+                            onCopyActiveCoordinate = { coordText ->
+                                copyPlainText(context, "模拟坐标", coordText)
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("无法打开系统设置，请手动进入开发者选项")
+                                    snackbarHostState.showSnackbar("已复制模拟坐标")
                                 }
-                            }
-                        },
-                        onLatChange = { newValue ->
-                            val split = CoordinateParser.trySplitCoordinatePair(newValue)
-                            if (split != null) {
-                                latInput = split.first
-                                lngInput = split.second
+                            },
+                            onFillFavorite = { favorite ->
+                                val formattedLat = CoordinateParser.formatCoordinate(favorite.latitude)
+                                val formattedLng = CoordinateParser.formatCoordinate(favorite.longitude)
+                                latInput = formattedLat
+                                lngInput = formattedLng
                                 latError = null
                                 lngError = null
-                            } else {
-                                latInput = newValue
-                                latError = null
-                            }
-                        },
-                        onLngChange = { newValue ->
-                            val split = CoordinateParser.trySplitCoordinatePair(newValue)
-                            if (split != null) {
-                                latInput = split.first
-                                lngInput = split.second
-                                latError = null
-                                lngError = null
-                            } else {
-                                lngInput = newValue
-                                lngError = null
-                            }
-                        },
-                        onAltChange = { newValue ->
-                            altInput = newValue
-                            altError = null
-                        },
-                        onAccChange = { newValue ->
-                            accInput = newValue
-                            accError = null
-                        },
-                        onPasteCoordinates = ::handlePasteFromClipboard,
-                        onToggleFavoriteForInputs = ::handleToggleFavoriteForInputs,
-                        onCopyActiveCoordinate = { coordText ->
-                            copyPlainText(context, "模拟坐标", coordText)
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                snackbarHostState.showSnackbar("已复制模拟坐标")
-                            }
-                        },
-                        onFillFavorite = { favorite ->
-                            val formattedLat = CoordinateParser.formatCoordinate(favorite.latitude)
-                            val formattedLng = CoordinateParser.formatCoordinate(favorite.longitude)
-                            latInput = formattedLat
-                            lngInput = formattedLng
-                            latError = null
-                            lngError = null
-                            prefs.edit()
-                                .putString(KEY_LATITUDE, formattedLat)
-                                .putString(KEY_LONGITUDE, formattedLng)
-                                .apply()
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                snackbarHostState.showSnackbar("已填入「${favorite.name}」坐标")
-                            }
-                        },
-                        onMockFavorite = { favorite ->
-                            val formattedLat = CoordinateParser.formatCoordinate(favorite.latitude)
-                            val formattedLng = CoordinateParser.formatCoordinate(favorite.longitude)
-                            latInput = formattedLat
-                            lngInput = formattedLng
-                            latError = null
-                            lngError = null
-                            prefs.edit()
-                                .putString(KEY_LATITUDE, formattedLat)
-                                .putString(KEY_LONGITUDE, formattedLng)
-                                .apply()
-                            submitCoordinate(lat = formattedLat, lng = formattedLng)
-                        },
-                        onDeleteFavorite = { favorite ->
-                            favorites = favoriteStore.remove(favorite.id)
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                val result = snackbarHostState.showSnackbar(
-                                    message = "已删除「${favorite.name}」",
-                                    actionLabel = "撤销",
-                                    duration = SnackbarDuration.Short
-                                )
-                                if (result == SnackbarResult.ActionPerformed) {
-                                    favorites = favoriteStore.restore(favorite)
+                                prefs.edit()
+                                    .putString(KEY_LATITUDE, formattedLat)
+                                    .putString(KEY_LONGITUDE, formattedLng)
+                                    .apply()
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("已填入「${favorite.name}」坐标")
                                 }
+                            },
+                            onMockFavorite = { favorite ->
+                                val formattedLat = CoordinateParser.formatCoordinate(favorite.latitude)
+                                val formattedLng = CoordinateParser.formatCoordinate(favorite.longitude)
+                                latInput = formattedLat
+                                lngInput = formattedLng
+                                latError = null
+                                lngError = null
+                                prefs.edit()
+                                    .putString(KEY_LATITUDE, formattedLat)
+                                    .putString(KEY_LONGITUDE, formattedLng)
+                                    .apply()
+                                submitCoordinate(lat = formattedLat, lng = formattedLng)
+                            },
+                            onDeleteFavorite = { favorite ->
+                                favorites = favoriteStore.remove(favorite.id)
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "已删除「${favorite.name}」",
+                                        actionLabel = "撤销",
+                                        duration = SnackbarDuration.Short
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        favorites = favoriteStore.restore(favorite)
+                                    }
+                                }
+                            },
+                            onOpenMapTab = ::openMapTab,
+                            onSubmit = { submitCoordinate() },
+                            onStop = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                MockLocationService.stop(context)
                             }
-                        },
-                        onOpenMapTab = ::openMapTab,
-                        onSubmit = { submitCoordinate() },
-                        onStop = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            MockLocationService.stop(context)
-                        }
-                    )
+                        )
+                    }
                 }
 
                 VortexTab.MAP -> {
@@ -708,6 +817,7 @@ fun MockLocationScreen() {
 private fun MockLocationContent(
     mockState: MockLocationState,
     isMockAppSelected: Boolean,
+    hasStoragePermission: Boolean,
     favorites: List<FavoriteLocation>,
     latInput: String,
     lngInput: String,
@@ -719,7 +829,9 @@ private fun MockLocationContent(
     accError: String?,
     bottomBarPadding: Dp,
     isImeVisible: Boolean,
+    scrollState: ScrollState = rememberScrollState(),
     onOpenDeveloperSettings: () -> Unit,
+    onRequestStoragePermission: () -> Unit,
     onLatChange: (String) -> Unit,
     onLngChange: (String) -> Unit,
     onAltChange: (String) -> Unit,
@@ -787,7 +899,7 @@ private fun MockLocationContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 600.dp)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
@@ -809,11 +921,27 @@ private fun MockLocationContent(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     VortexSectionHeader(
                         title = "收藏位置",
-                        badge = favorites.size.takeIf { it > 0 }?.toString()
+                        badge = favorites.size.takeIf { it > 0 }?.toString(),
+                        trailing = if (!hasStoragePermission) {
+                            {
+                                VortexCompactActionChip(
+                                    text = "开启防丢失",
+                                    leadingIconRes = R.drawable.ic_shield,
+                                    onClick = onRequestStoragePermission,
+                                    containerColor = colors.statusAmberSoft,
+                                    contentColor = colors.statusAmber,
+                                    borderColor = colors.statusAmber.copy(alpha = 0.35f)
+                                )
+                            }
+                        } else {
+                            null
+                        }
                     )
                     FavoriteLocationsCard(
                         favorites = favorites,
                         activeFavoriteId = activeFavorite?.id,
+                        hasStoragePermission = hasStoragePermission,
+                        onRequestStoragePermission = onRequestStoragePermission,
                         onOpenMapTab = onOpenMapTab,
                         onFillFavorite = onFillFavorite,
                         onMockFavorite = onMockFavorite,
@@ -1345,6 +1473,8 @@ private fun CoordinateInputCard(
 private fun FavoriteLocationsCard(
     favorites: List<FavoriteLocation>,
     activeFavoriteId: String?,
+    hasStoragePermission: Boolean,
+    onRequestStoragePermission: () -> Unit,
     onOpenMapTab: () -> Unit,
     onFillFavorite: (FavoriteLocation) -> Unit,
     onMockFavorite: (FavoriteLocation) -> Unit,
@@ -1398,6 +1528,56 @@ private fun FavoriteLocationsCard(
                     tint = colors.textMuted,
                     modifier = Modifier.size(20.dp)
                 )
+            }
+
+            if (!hasStoragePermission) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+                    thickness = 0.75.dp,
+                    color = colors.dividerHairline
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .clickable(onClick = onRequestStoragePermission)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VortexIconTile(
+                        iconRes = R.drawable.ic_shield,
+                        contentDescription = null,
+                        containerColor = colors.statusAmberSoft,
+                        iconTint = colors.statusAmber,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        cornerRadius = 11.dp
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "开启本地持久存储",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "自动同步至 Documents/Vortex，重装自动恢复",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         } else {
             favorites.forEachIndexed { index, favorite ->
@@ -1559,6 +1739,7 @@ private fun MockLocationPreviewShell(
             MockLocationContent(
                 mockState = mockState,
                 isMockAppSelected = isMockAppSelected,
+                hasStoragePermission = true,
                 favorites = favorites,
                 latInput = DEFAULT_LATITUDE,
                 lngInput = DEFAULT_LONGITUDE,
@@ -1571,6 +1752,7 @@ private fun MockLocationPreviewShell(
                 bottomBarPadding = innerPadding.calculateBottomPadding(),
                 isImeVisible = false,
                 onOpenDeveloperSettings = {},
+                onRequestStoragePermission = {},
                 onLatChange = {},
                 onLngChange = {},
                 onAltChange = {},

@@ -1,7 +1,6 @@
 package cn.yzdoit.vortex.mock
 
 import android.content.Context
-import androidx.core.content.edit
 import java.util.UUID
 import kotlin.math.abs
 
@@ -16,6 +15,7 @@ data class FavoriteLocation(
 
 object FavoriteLocationCodec {
     private const val DEFAULT_TOLERANCE_DEGREES = 0.00015
+    private const val MERGE_COORD_TOLERANCE = 1e-6
 
     fun encode(items: List<FavoriteLocation>): String {
         val sb = StringBuilder()
@@ -35,12 +35,72 @@ object FavoriteLocationCodec {
         return sb.toString()
     }
 
-    fun decode(raw: String?): List<FavoriteLocation> {
-        if (raw.isNullOrBlank()) return emptyList()
+    fun encodePretty(items: List<FavoriteLocation>): String {
+        if (items.isEmpty()) return "[]"
+        val sb = StringBuilder()
+        sb.append("[\n")
+        items.forEachIndexed { index, item ->
+            sb.append("  {\n")
+            sb.append("    \"id\": \"").append(escapeJson(item.id)).append("\",\n")
+            sb.append("    \"name\": \"").append(escapeJson(item.name)).append("\",\n")
+            sb.append("    \"address\": \"").append(escapeJson(item.address)).append("\",\n")
+            sb.append("    \"latitude\": ").append(item.latitude).append(",\n")
+            sb.append("    \"longitude\": ").append(item.longitude).append(",\n")
+            sb.append("    \"createdAtMillis\": ").append(item.createdAtMillis).append('\n')
+            sb.append("  }")
+            if (index < items.lastIndex) sb.append(',')
+            sb.append('\n')
+        }
+        sb.append("]\n")
+        return sb.toString()
+    }
+
+    fun decodeOrNull(raw: String?): List<FavoriteLocation>? {
+        if (raw.isNullOrBlank()) return null
         return runCatching {
             val parser = JsonArrayParser(raw)
-            parser.parseFavorites()
-        }.getOrDefault(emptyList())
+            parser.parseFavoritesOrNull()
+        }.getOrNull()
+    }
+
+    fun decode(raw: String?): List<FavoriteLocation> {
+        return decodeOrNull(raw).orEmpty()
+    }
+
+    fun merge(
+        primary: List<FavoriteLocation>,
+        secondary: List<FavoriteLocation>
+    ): List<FavoriteLocation> {
+        val byId = LinkedHashMap<String, FavoriteLocation>()
+        for (item in primary) {
+            val existing = byId[item.id]
+            if (existing == null || item.createdAtMillis > existing.createdAtMillis) {
+                byId[item.id] = item
+            }
+        }
+        val kept = byId.values.toMutableList()
+        for (item in secondary) {
+            val existing = byId[item.id]
+            if (existing != null) {
+                if (item.createdAtMillis > existing.createdAtMillis) {
+                    val idx = kept.indexOfFirst { it.id == item.id }
+                    if (idx >= 0) kept[idx] = item
+                    byId[item.id] = item
+                }
+                continue
+            }
+            val trimmedName = item.name.trim()
+            val isDuplicatePlace = kept.any { existingItem ->
+                existingItem.name.trim() == trimmedName &&
+                    abs(existingItem.latitude - item.latitude) <= MERGE_COORD_TOLERANCE &&
+                    abs(existingItem.longitude - item.longitude) <= MERGE_COORD_TOLERANCE
+            }
+            if (!isDuplicatePlace) {
+                byId[item.id] = item
+                kept.add(item)
+            }
+        }
+        return kept.sortedByDescending { it.createdAtMillis }
     }
 
     fun findNearby(
@@ -91,18 +151,19 @@ object FavoriteLocationCodec {
     private class JsonArrayParser(private val input: String) {
         private var pos = 0
 
-        fun parseFavorites(): List<FavoriteLocation> {
+        fun parseFavoritesOrNull(): List<FavoriteLocation>? {
             skipWhitespace()
-            if (!consume('[')) return emptyList()
+            if (!consume('[')) return null
             val result = mutableListOf<FavoriteLocation>()
             skipWhitespace()
             if (peek() == ']') {
                 pos++
-                return result
+                skipWhitespace()
+                return if (pos == input.length) result else null
             }
             while (pos < input.length) {
                 skipWhitespace()
-                val obj = parseObject() ?: return emptyList()
+                val obj = parseObject() ?: return null
                 val id = obj["id"] as? String
                 val name = obj["name"] as? String
                 val address = obj["address"] as? String ?: ""
@@ -128,11 +189,14 @@ object FavoriteLocationCodec {
                 skipWhitespace()
                 when {
                     consume(',') -> continue
-                    consume(']') -> return result
-                    else -> return emptyList()
+                    consume(']') -> {
+                        skipWhitespace()
+                        return if (pos == input.length) result else null
+                    }
+                    else -> return null
                 }
             }
-            return emptyList()
+            return null
         }
 
         private fun parseObject(): Map<String, Any?>? {
@@ -229,13 +293,144 @@ object FavoriteLocationCodec {
     }
 }
 
-class FavoriteLocationStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+data class FavoriteSyncResult(
+    val favorites: List<FavoriteLocation>,
+    val restoredCount: Int = 0,
+    val syncedWithExternal: Boolean = false
+)
 
-    fun load(): List<FavoriteLocation> {
-        val raw = prefs.getString(KEY_FAVORITES_JSON, null)
-        return FavoriteLocationCodec.decode(raw).sortedByDescending { it.createdAtMillis }
+class FavoriteLocationStore internal constructor(
+    private val localCache: LocalFavoriteCache,
+    private val externalMirror: ExternalFileMirror
+) {
+    constructor(context: Context) : this(
+        localCache = SharedPrefsFavoriteCache(
+            context.applicationContext.getSharedPreferences(
+                SharedPrefsFavoriteCache.PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+        ),
+        externalMirror = ExternalFileMirror(
+            file = defaultFavoriteExternalFile(),
+            canAccess = { hasFavoriteExternalStoragePermission(context.applicationContext) }
+        )
+    )
+
+    fun sync(): FavoriteSyncResult {
+        val local = readLocal()
+        if (!externalMirror.isAccessible()) {
+            return FavoriteSyncResult(
+                favorites = local,
+                restoredCount = 0,
+                syncedWithExternal = false
+            )
+        }
+
+        val externalExists = externalMirror.exists()
+        val externalItems = if (externalExists) {
+            FavoriteLocationCodec.decodeOrNull(externalMirror.readTextOrNull())
+        } else {
+            null
+        }
+        val currentMtime = if (externalExists) externalMirror.lastModified() else 0L
+
+        if (!localCache.hasSyncedExternal) {
+            return when {
+                externalItems != null -> {
+                    val merged = FavoriteLocationCodec.merge(local, externalItems)
+                    val localIds = local.map { it.id }.toSet()
+                    val restoredCount = merged.count { it.id !in localIds }
+                    writeLocal(merged)
+                    val writeOk = if (merged != externalItems || localCache.dirtyExternal) {
+                        writeExternalAndTrack(merged)
+                    } else {
+                        localCache.lastExternalModifiedMillis = currentMtime
+                        localCache.dirtyExternal = false
+                        true
+                    }
+                    if (writeOk) {
+                        localCache.hasSyncedExternal = true
+                    }
+                    FavoriteSyncResult(
+                        favorites = merged,
+                        restoredCount = restoredCount,
+                        syncedWithExternal = writeOk
+                    )
+                }
+
+                !externalExists -> {
+                    val writeOk = if (local.isNotEmpty()) {
+                        writeExternalAndTrack(local)
+                    } else {
+                        localCache.dirtyExternal = false
+                        localCache.lastExternalModifiedMillis = 0L
+                        true
+                    }
+                    if (writeOk) {
+                        localCache.hasSyncedExternal = true
+                    }
+                    FavoriteSyncResult(
+                        favorites = local,
+                        restoredCount = 0,
+                        syncedWithExternal = writeOk
+                    )
+                }
+
+                else -> {
+                    // External file exists but contains malformed JSON; keep local data untouched.
+                    FavoriteSyncResult(
+                        favorites = local,
+                        restoredCount = 0,
+                        syncedWithExternal = false
+                    )
+                }
+            }
+        }
+
+        if (localCache.dirtyExternal) {
+            val writeOk = writeExternalAndTrack(local)
+            return FavoriteSyncResult(
+                favorites = local,
+                restoredCount = 0,
+                syncedWithExternal = writeOk
+            )
+        }
+
+        if (!externalExists) {
+            val writeOk = if (local.isNotEmpty()) {
+                writeExternalAndTrack(local)
+            } else {
+                localCache.lastExternalModifiedMillis = 0L
+                true
+            }
+            return FavoriteSyncResult(
+                favorites = local,
+                restoredCount = 0,
+                syncedWithExternal = writeOk
+            )
+        }
+
+        if (currentMtime != localCache.lastExternalModifiedMillis && externalItems != null) {
+            val sortedExternal = externalItems.sortedByDescending { it.createdAtMillis }
+            val localIds = local.map { it.id }.toSet()
+            val restoredCount = sortedExternal.count { it.id !in localIds }
+            writeLocal(sortedExternal)
+            localCache.lastExternalModifiedMillis = currentMtime
+            return FavoriteSyncResult(
+                favorites = sortedExternal,
+                restoredCount = restoredCount,
+                syncedWithExternal = true
+            )
+        }
+
+        return FavoriteSyncResult(
+            favorites = local,
+            restoredCount = 0,
+            syncedWithExternal = true
+        )
     }
+
+    fun load(): List<FavoriteLocation> = sync().favorites
 
     fun add(
         name: String,
@@ -243,6 +438,7 @@ class FavoriteLocationStore(context: Context) {
         latitude: Double,
         longitude: Double
     ): List<FavoriteLocation> {
+        val current = sync().favorites
         val item = FavoriteLocation(
             id = UUID.randomUUID().toString(),
             name = name.trim(),
@@ -251,13 +447,13 @@ class FavoriteLocationStore(context: Context) {
             longitude = longitude,
             createdAtMillis = System.currentTimeMillis()
         )
-        val updated = (listOf(item) + load()).sortedByDescending { it.createdAtMillis }
+        val updated = (listOf(item) + current).sortedByDescending { it.createdAtMillis }
         save(updated)
         return updated
     }
 
     fun restore(item: FavoriteLocation): List<FavoriteLocation> {
-        val current = load()
+        val current = sync().favorites
         if (current.any { it.id == item.id }) return current
         val updated = (current + item).sortedByDescending { it.createdAtMillis }
         save(updated)
@@ -265,17 +461,40 @@ class FavoriteLocationStore(context: Context) {
     }
 
     fun remove(id: String): List<FavoriteLocation> {
-        val updated = load().filterNot { it.id == id }
+        val current = sync().favorites
+        val updated = current.filterNot { it.id == id }
         save(updated)
         return updated
     }
 
-    private fun save(items: List<FavoriteLocation>) {
-        prefs.edit { putString(KEY_FAVORITES_JSON, FavoriteLocationCodec.encode(items)) }
+    private fun readLocal(): List<FavoriteLocation> {
+        val raw = localCache.readJson()
+        return FavoriteLocationCodec.decode(raw).sortedByDescending { it.createdAtMillis }
     }
 
-    companion object {
-        private const val PREFS_NAME = "vortex_favorite_locations"
-        private const val KEY_FAVORITES_JSON = "favorites_json"
+    private fun writeLocal(items: List<FavoriteLocation>) {
+        localCache.writeJson(FavoriteLocationCodec.encode(items))
+    }
+
+    private fun save(items: List<FavoriteLocation>) {
+        writeLocal(items)
+        if (externalMirror.isAccessible()) {
+            if (writeExternalAndTrack(items)) {
+                localCache.hasSyncedExternal = true
+            } else {
+                localCache.dirtyExternal = true
+            }
+        } else {
+            localCache.dirtyExternal = true
+        }
+    }
+
+    private fun writeExternalAndTrack(items: List<FavoriteLocation>): Boolean {
+        val ok = externalMirror.writeTextAtomically(FavoriteLocationCodec.encodePretty(items))
+        if (ok) {
+            localCache.lastExternalModifiedMillis = externalMirror.lastModified()
+            localCache.dirtyExternal = false
+        }
+        return ok
     }
 }
