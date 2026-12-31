@@ -68,15 +68,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -120,9 +114,12 @@ import cn.yzdoit.vortex.ui.components.VortexPrimaryPillButton
 import cn.yzdoit.vortex.ui.components.VortexPulsingStatusDot
 import cn.yzdoit.vortex.ui.components.VortexSecondaryPillButton
 import cn.yzdoit.vortex.ui.components.VortexSectionHeader
+import cn.yzdoit.vortex.ui.components.rememberOffscreenLayerBackdrop
 import cn.yzdoit.vortex.ui.theme.VortexTheme
 import cn.yzdoit.vortex.ui.theme.tabular
 import cn.yzdoit.vortex.ui.theme.vortexColors
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -487,8 +484,12 @@ fun MockLocationScreen() {
     }
 
     val mockScrollState = rememberScrollState()
-    val mockBackdropLayer = rememberGraphicsLayer()
-    var mockBackdropRootOffset by remember { mutableStateOf(Offset.Zero) }
+    val canvasColor = colors.canvas
+    val mockBackdrop = rememberLayerBackdrop {
+        drawRect(canvasColor)
+        drawContent()
+    }
+    val mapBackdropState = rememberOffscreenLayerBackdrop(canvasColor)
 
     Scaffold(
         containerColor = colors.canvas,
@@ -512,15 +513,7 @@ fun MockLocationScreen() {
                 VortexBottomNavBar(
                     items = navItems,
                     selectedId = selectedTab.id,
-                    backdropLayer = if (selectedTab == VortexTab.MOCK) mockBackdropLayer else null,
-                    backdropRootOffset = mockBackdropRootOffset,
-                    backdropInvalidation = {
-                        mockScrollState.value * 31 +
-                            mockScrollState.maxValue * 17 +
-                            favorites.size * 7 +
-                            mockState.injectedCount.hashCode() +
-                            (if (isMockAppSelected) 1 else 0)
-                    },
+                    backdrop = if (selectedTab == VortexTab.MOCK) mockBackdrop else mapBackdropState.backdrop,
                     onSelect = { tabId ->
                         val target = if (tabId == VortexTab.MAP.id) VortexTab.MAP else VortexTab.MOCK
                         if (target != selectedTab) {
@@ -545,13 +538,7 @@ fun MockLocationScreen() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .onGloballyPositioned { mockBackdropRootOffset = it.positionInRoot() }
-                            .drawWithContent {
-                                mockBackdropLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
-                                drawLayer(mockBackdropLayer)
-                            }
+                            .layerBackdrop(mockBackdrop)
                     ) {
                         MockLocationContent(
                             mockState = mockState,
@@ -673,6 +660,7 @@ fun MockLocationScreen() {
 
                 VortexTab.MAP -> {
                     MapPickerScreen(
+                        backdropState = mapBackdropState,
                         fallbackWgs84Lat = mapPickerInitialLat,
                         fallbackWgs84Lng = mapPickerInitialLng,
                         activeMockCoordinate = mockState.activeCoordinate.takeIf { mockState.isRunning },
@@ -1725,48 +1713,60 @@ private fun MockLocationPreviewShell(
                 iconRes = R.drawable.ic_map
             )
         )
+        val canvasColor = MaterialTheme.vortexColors.canvas
+        val previewBackdrop = rememberLayerBackdrop {
+            drawRect(canvasColor)
+            drawContent()
+        }
         Scaffold(
-            containerColor = MaterialTheme.vortexColors.canvas,
+            containerColor = canvasColor,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 VortexBottomNavBar(
                     items = navItems,
                     selectedId = VortexTab.MOCK.id,
+                    backdrop = previewBackdrop,
                     onSelect = {}
                 )
             }
         ) { innerPadding ->
-            MockLocationContent(
-                mockState = mockState,
-                isMockAppSelected = isMockAppSelected,
-                hasStoragePermission = true,
-                favorites = favorites,
-                latInput = DEFAULT_LATITUDE,
-                lngInput = DEFAULT_LONGITUDE,
-                altInput = DEFAULT_ALTITUDE,
-                accInput = DEFAULT_ACCURACY,
-                latError = null,
-                lngError = null,
-                altError = null,
-                accError = null,
-                bottomBarPadding = innerPadding.calculateBottomPadding(),
-                isImeVisible = false,
-                onOpenDeveloperSettings = {},
-                onRequestStoragePermission = {},
-                onLatChange = {},
-                onLngChange = {},
-                onAltChange = {},
-                onAccChange = {},
-                onPasteCoordinates = {},
-                onToggleFavoriteForInputs = {},
-                onCopyActiveCoordinate = {},
-                onFillFavorite = {},
-                onMockFavorite = {},
-                onDeleteFavorite = {},
-                onOpenMapTab = {},
-                onSubmit = {},
-                onStop = {}
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(previewBackdrop)
+            ) {
+                MockLocationContent(
+                    mockState = mockState,
+                    isMockAppSelected = isMockAppSelected,
+                    hasStoragePermission = true,
+                    favorites = favorites,
+                    latInput = DEFAULT_LATITUDE,
+                    lngInput = DEFAULT_LONGITUDE,
+                    altInput = DEFAULT_ALTITUDE,
+                    accInput = DEFAULT_ACCURACY,
+                    latError = null,
+                    lngError = null,
+                    altError = null,
+                    accError = null,
+                    bottomBarPadding = innerPadding.calculateBottomPadding(),
+                    isImeVisible = false,
+                    onOpenDeveloperSettings = {},
+                    onRequestStoragePermission = {},
+                    onLatChange = {},
+                    onLngChange = {},
+                    onAltChange = {},
+                    onAccChange = {},
+                    onPasteCoordinates = {},
+                    onToggleFavoriteForInputs = {},
+                    onCopyActiveCoordinate = {},
+                    onFillFavorite = {},
+                    onMockFavorite = {},
+                    onDeleteFavorite = {},
+                    onOpenMapTab = {},
+                    onSubmit = {},
+                    onStop = {}
+                )
+            }
         }
     }
 }

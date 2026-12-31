@@ -25,7 +25,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -104,11 +103,17 @@ import cn.yzdoit.vortex.mock.FavoriteLocationCodec
 import cn.yzdoit.vortex.mock.GeoCoordinate
 import cn.yzdoit.vortex.mock.LatLngPoint
 import cn.yzdoit.vortex.ui.components.VortexCircleIconButton
+import cn.yzdoit.vortex.ui.components.VortexGlassButton
+import cn.yzdoit.vortex.ui.components.VortexGlassStyle
+import cn.yzdoit.vortex.ui.components.VortexGlassSurface
 import cn.yzdoit.vortex.ui.components.VortexIconTile
 import cn.yzdoit.vortex.ui.components.VortexInputField
+import cn.yzdoit.vortex.ui.components.VortexOffscreenLayerBackdrop
 import cn.yzdoit.vortex.ui.components.VortexPrimaryPillButton
 import cn.yzdoit.vortex.ui.components.VortexSecondaryPillButton
 import cn.yzdoit.vortex.ui.components.VortexStatusDot
+import cn.yzdoit.vortex.ui.components.offscreenLayerBackdrop
+import cn.yzdoit.vortex.ui.components.rememberOffscreenLayerBackdrop
 import cn.yzdoit.vortex.ui.components.rememberReduceMotionEnabled
 import cn.yzdoit.vortex.ui.theme.tabular
 import cn.yzdoit.vortex.ui.theme.vortexColors
@@ -134,6 +139,7 @@ import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import androidx.compose.ui.graphics.Color as ComposeColor
 
 private const val MAP_PICKER_TAG = "MapPickerScreen"
 private const val DEFAULT_MAP_ZOOM = 16f
@@ -202,6 +208,7 @@ fun MapPickerScreen(
     onRemoveFavorite: (id: String) -> Unit,
     onBack: () -> Unit,
     onConfirmPick: (wgs84Lat: Double, wgs84Lng: Double, startImmediately: Boolean) -> Unit,
+    backdropState: VortexOffscreenLayerBackdrop? = null,
     shouldRenderMap: Boolean = true,
     isBackEnabled: Boolean = true,
     showBackButton: Boolean = true,
@@ -620,112 +627,140 @@ fun MapPickerScreen(
     )
 
     val colors = MaterialTheme.vortexColors
-    val floatingBorder = if (colors.isDark) BorderStroke(1.dp, colors.borderSubtle) else null
-    val floatingShadow = if (colors.isDark) 2.dp else 5.dp
+    val fallbackBackdropState = rememberOffscreenLayerBackdrop(colors.canvas)
+    val mapBackdropState = backdropState ?: fallbackBackdropState
+    val mapBackdrop = mapBackdropState.backdrop
+    val glassHairline = if (colors.isDark) {
+        ComposeColor.White.copy(alpha = 0.14f)
+    } else {
+        ComposeColor(0xFF0F172A).copy(alpha = 0.10f)
+    }
+    val glassSubSurface = if (colors.isDark) {
+        ComposeColor.White.copy(alpha = 0.08f)
+    } else {
+        ComposeColor(0xFF0F172A).copy(alpha = 0.05f)
+    }
+    val glassSecondaryBtnBg = if (colors.isDark) {
+        ComposeColor.White.copy(alpha = 0.10f)
+    } else {
+        ComposeColor.White.copy(alpha = 0.58f)
+    }
+    val glassSecondaryBtnBorder = if (colors.isDark) {
+        ComposeColor.White.copy(alpha = 0.18f)
+    } else {
+        ComposeColor(0xFF0F172A).copy(alpha = 0.08f)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas)
     ) {
-        if (shouldRenderMap) {
-            AmapCanvasHost(
-                isMockRunning = isMockRunning,
-                isSatellite = isSatellite,
-                initialCenterGcj02 = initialCenterGcj02,
-                realDeviceGcj02 = realDeviceGcj02,
-                hasUserInteracted = hasUserInteracted,
-                onMarkAutoCenteredToReal = { hasAutoCenteredToReal = true },
-                onMarkUserInteracted = { hasUserInteracted = true },
-                onCameraMovingChange = { isCameraMoving = it },
-                onSelectedGcj02Change = { point ->
-                    selectedGcj02 = point
-                    if (hasUserInteracted) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                },
-                onMapClickDismissUi = {
-                    focusManager.clearFocus()
-                    showSearchResults = false
-                },
-                onMapReady = { aMap ->
-                    aMapState = aMap
-                    isMapReady = true
-                },
-                onMapDisposed = {
-                    runCatching {
-                        realLocationMarker?.remove()
-                        mockLocationMarker?.remove()
-                    }
-                    realLocationMarker = null
-                    mockLocationMarker = null
-                    aMapState = null
-                    isMapReady = false
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Centered map loading placeholder
-        AnimatedVisibility(
-            visible = !isMapReady,
-            enter = EnterTransition.None,
-            exit = fadeOut(animationSpec = tween(durationMillis = if (reduceMotion) 100 else 260)),
-            modifier = Modifier.fillMaxSize()
+        // Background layer recorded once into an offscreen graphics layer (no feedback loops or multi-drawVk)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offscreenLayerBackdrop(mapBackdropState)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.canvas),
-                contentAlignment = Alignment.Center
+            if (shouldRenderMap) {
+                AmapCanvasHost(
+                    isMockRunning = isMockRunning,
+                    isSatellite = isSatellite,
+                    initialCenterGcj02 = initialCenterGcj02,
+                    realDeviceGcj02 = realDeviceGcj02,
+                    hasUserInteracted = hasUserInteracted,
+                    onMarkAutoCenteredToReal = { hasAutoCenteredToReal = true },
+                    onMarkUserInteracted = { hasUserInteracted = true },
+                    onCameraMovingChange = { isCameraMoving = it },
+                    onSelectedGcj02Change = { point ->
+                        selectedGcj02 = point
+                        if (hasUserInteracted) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    },
+                    onMapClickDismissUi = {
+                        focusManager.clearFocus()
+                        showSearchResults = false
+                    },
+                    onMapReady = { aMap ->
+                        aMapState = aMap
+                        isMapReady = true
+                    },
+                    onMapDisposed = {
+                        runCatching {
+                            realLocationMarker?.remove()
+                            mockLocationMarker?.remove()
+                        }
+                        realLocationMarker = null
+                        mockLocationMarker = null
+                        aMapState = null
+                        isMapReady = false
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Centered map loading placeholder
+            AnimatedVisibility(
+                visible = !isMapReady,
+                enter = EnterTransition.None,
+                exit = fadeOut(animationSpec = tween(durationMillis = if (reduceMotion) 100 else 260)),
+                modifier = Modifier.fillMaxSize()
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.canvas),
+                    contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.5.dp,
-                        color = colors.brandBlue,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Text(
-                        text = "正在加载地图…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.5.dp,
+                            color = colors.brandBlue,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "正在加载地图…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
                 }
             }
-        }
 
-        // Center ground dot + pin whose tip aligns precisely with the map center
-        Box(modifier = Modifier.align(Alignment.Center)) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(12.dp)
-                    .graphicsLayer {
-                        scaleX = groundHaloScale
-                        scaleY = groundHaloScale
-                    }
-                    .clip(CircleShape)
-                    .background(colors.brandBlue.copy(alpha = groundHaloAlpha))
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(colors.brandBlue)
-            )
-            Icon(
-                painter = painterResource(id = R.drawable.ic_mock_location),
-                contentDescription = "中心选点标记",
-                tint = colors.brandBlue,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(42.dp)
-                    .offset { IntOffset(0, ((-20).dp + pinLiftOffset).roundToPx()) }
-            )
+            // Center ground dot + pin whose tip aligns precisely with the map center
+            Box(modifier = Modifier.align(Alignment.Center)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(12.dp)
+                        .graphicsLayer {
+                            scaleX = groundHaloScale
+                            scaleY = groundHaloScale
+                        }
+                        .clip(CircleShape)
+                        .background(colors.brandBlue.copy(alpha = groundHaloAlpha))
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.brandBlue)
+                )
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_mock_location),
+                    contentDescription = "中心选点标记",
+                    tint = colors.brandBlue,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(42.dp)
+                        .offset { IntOffset(0, ((-20).dp + pinLiftOffset).roundToPx()) }
+                )
+            }
         }
 
         // Top floating search bar + quick-jump chips + dropdown results
@@ -738,12 +773,10 @@ fun MapPickerScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
+            VortexGlassSurface(
+                backdrop = mapBackdrop,
                 shape = CircleShape,
-                color = colors.cardSurface,
-                border = floatingBorder,
-                shadowElevation = floatingShadow,
-                tonalElevation = 0.dp,
+                style = VortexGlassStyle.SearchBar,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -843,16 +876,14 @@ fun MapPickerScreen(
                     if (isMockRunning) {
                         activeMockGcj02?.let { mockPoint ->
                             item(key = "quick_mock") {
-                                Surface(
+                                VortexGlassButton(
+                                    backdrop = mapBackdrop,
+                                    shape = CircleShape,
+                                    style = VortexGlassStyle.Chip,
                                     onClick = {
                                         hasUserInteracted = true
                                         moveToPoint(mockPoint, animate = true)
-                                    },
-                                    shape = CircleShape,
-                                    color = colors.cardSurface,
-                                    border = floatingBorder,
-                                    shadowElevation = if (colors.isDark) 1.dp else 3.dp,
-                                    tonalElevation = 0.dp
+                                    }
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -878,7 +909,10 @@ fun MapPickerScreen(
                         }
 
                         item(key = "quick_real") {
-                            Surface(
+                            VortexGlassButton(
+                                backdrop = mapBackdrop,
+                                shape = CircleShape,
+                                style = VortexGlassStyle.Chip,
                                 onClick = {
                                     hasUserInteracted = true
                                     val realPoint = realDeviceGcj02
@@ -887,12 +921,7 @@ fun MapPickerScreen(
                                     } else {
                                         triggerLocateRealDevice()
                                     }
-                                },
-                                shape = CircleShape,
-                                color = colors.cardSurface,
-                                border = floatingBorder,
-                                shadowElevation = if (colors.isDark) 1.dp else 3.dp,
-                                tonalElevation = 0.dp
+                                }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -931,7 +960,15 @@ fun MapPickerScreen(
 
                     items(items = quickJumpFavorites, key = { it.id }) { fav ->
                         val isSelected = matchedFavorite?.id == fav.id
-                        Surface(
+                        VortexGlassButton(
+                            backdrop = mapBackdrop,
+                            shape = CircleShape,
+                            style = VortexGlassStyle.Chip,
+                            tintColor = if (isSelected) {
+                                colors.statusAmber.copy(alpha = if (colors.isDark) 0.24f else 0.16f)
+                            } else {
+                                ComposeColor.Unspecified
+                            },
                             onClick = {
                                 hasUserInteracted = true
                                 focusManager.clearFocus()
@@ -943,16 +980,7 @@ fun MapPickerScreen(
                                 resolvedTitle = fav.name
                                 resolvedAddress = fav.address.takeIf { it.isNotBlank() }
                                 moveToPoint(target, animate = true)
-                            },
-                            shape = CircleShape,
-                            color = if (isSelected) colors.statusAmberSoft else colors.cardSurface,
-                            border = if (isSelected) {
-                                BorderStroke(1.dp, colors.statusAmber.copy(alpha = 0.35f))
-                            } else {
-                                floatingBorder
-                            },
-                            shadowElevation = if (colors.isDark) 1.dp else 3.dp,
-                            tonalElevation = 0.dp
+                            }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -989,11 +1017,10 @@ fun MapPickerScreen(
                 exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
-                Surface(
+                VortexGlassSurface(
+                    backdrop = mapBackdrop,
                     shape = CircleShape,
-                    color = colors.darkPill,
-                    shadowElevation = 4.dp,
-                    tonalElevation = 0.dp
+                    style = VortexGlassStyle.Notice
                 ) {
                     Text(
                         text = locationStatusNotice.orEmpty(),
@@ -1009,12 +1036,10 @@ fun MapPickerScreen(
                 enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                 exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
             ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.cardSurface,
-                    border = floatingBorder,
-                    shadowElevation = if (colors.isDark) 4.dp else 8.dp,
-                    tonalElevation = 0.dp,
+                VortexGlassSurface(
+                    backdrop = mapBackdrop,
+                    shape = RoundedCornerShape(20.dp),
+                    style = VortexGlassStyle.Card,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 280.dp)
@@ -1096,7 +1121,7 @@ fun MapPickerScreen(
                                         VortexIconTile(
                                             iconRes = R.drawable.ic_mock_location,
                                             contentDescription = null,
-                                            containerColor = colors.pillSurface,
+                                            containerColor = glassSubSurface,
                                             iconTint = colors.textSecondary,
                                             size = 34.dp,
                                             iconSize = 17.dp,
@@ -1130,7 +1155,7 @@ fun MapPickerScreen(
                                         HorizontalDivider(
                                             modifier = Modifier.padding(start = 60.dp, end = 14.dp),
                                             thickness = 0.75.dp,
-                                            color = colors.dividerHairline
+                                            color = glassHairline
                                         )
                                     }
                                 }
@@ -1166,45 +1191,39 @@ fun MapPickerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSatellite) colors.brandBlueSoft else colors.cardSurface,
-                    border = if (isSatellite) {
-                        BorderStroke(1.dp, colors.brandBlue.copy(alpha = 0.32f))
+                VortexGlassButton(
+                    backdrop = mapBackdrop,
+                    shape = RoundedCornerShape(16.dp),
+                    style = VortexGlassStyle.Control,
+                    tintColor = if (isSatellite) {
+                        colors.brandBlue.copy(alpha = if (colors.isDark) 0.28f else 0.18f)
                     } else {
-                        floatingBorder
+                        ComposeColor.Unspecified
                     },
-                    shadowElevation = floatingShadow,
-                    tonalElevation = 0.dp
-                ) {
-                    IconButton(
-                        onClick = {
-                            val nextSatellite = !isSatellite
-                            isSatellite = nextSatellite
-                            runCatching {
-                                aMapState?.mapType = if (nextSatellite) {
-                                    AMap.MAP_TYPE_SATELLITE
-                                } else {
-                                    AMap.MAP_TYPE_NORMAL
-                                }
+                    onClick = {
+                        val nextSatellite = !isSatellite
+                        isSatellite = nextSatellite
+                        runCatching {
+                            aMapState?.mapType = if (nextSatellite) {
+                                AMap.MAP_TYPE_SATELLITE
+                            } else {
+                                AMap.MAP_TYPE_NORMAL
                             }
-                        },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_layers),
-                            contentDescription = if (isSatellite) "切换标准地图" else "切换卫星地图",
-                            tint = if (isSatellite) colors.brandBlue else colors.textPrimary
-                        )
-                    }
+                        }
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_layers),
+                        contentDescription = if (isSatellite) "切换标准地图" else "切换卫星地图",
+                        tint = if (isSatellite) colors.brandBlue else colors.textPrimary
+                    )
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.cardSurface,
-                    border = floatingBorder,
-                    shadowElevation = floatingShadow,
-                    tonalElevation = 0.dp
+                VortexGlassSurface(
+                    backdrop = mapBackdrop,
+                    shape = RoundedCornerShape(16.dp),
+                    style = VortexGlassStyle.Control
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IconButton(
@@ -1224,7 +1243,7 @@ fun MapPickerScreen(
                         HorizontalDivider(
                             modifier = Modifier.width(28.dp),
                             thickness = 0.75.dp,
-                            color = colors.dividerHairline
+                            color = glassHairline
                         )
                         IconButton(
                             onClick = {
@@ -1243,50 +1262,45 @@ fun MapPickerScreen(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.cardSurface,
-                    border = floatingBorder,
-                    shadowElevation = floatingShadow,
-                    tonalElevation = 0.dp
+                VortexGlassButton(
+                    backdrop = mapBackdrop,
+                    shape = RoundedCornerShape(16.dp),
+                    style = VortexGlassStyle.Control,
+                    onClick = {
+                        hasUserInteracted = true
+                        triggerLocateRealDevice()
+                    },
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    IconButton(
-                        onClick = {
-                            hasUserInteracted = true
-                            triggerLocateRealDevice()
-                        },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        if (isLocatingRealDevice) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = colors.brandBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_center_focus),
-                                contentDescription = "定位到真实位置",
-                                tint = colors.textPrimary
-                            )
-                        }
+                    if (isLocatingRealDevice) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = colors.brandBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_center_focus),
+                            contentDescription = "定位到真实位置",
+                            tint = colors.textPrimary
+                        )
                     }
                 }
             }
 
             // Bottom floating selection card
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = colors.cardSurface,
-                border = floatingBorder,
-                shadowElevation = if (colors.isDark) 4.dp else 8.dp,
-                tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = tween(durationMillis = 200))
+            VortexGlassSurface(
+                backdrop = mapBackdrop,
+                shape = RoundedCornerShape(24.dp),
+                style = VortexGlassStyle.Card,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .animateContentSize(animationSpec = tween(durationMillis = 200))
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -1357,14 +1371,14 @@ fun MapPickerScreen(
                             size = 40.dp,
                             iconSize = 20.dp,
                             containerColor = if (matchedFavorite != null) {
-                                colors.statusAmberSoft
+                                colors.statusAmber.copy(alpha = 0.18f)
                             } else {
-                                colors.cardSurface
+                                ComposeColor.White.copy(alpha = if (colors.isDark) 0.08f else 0.42f)
                             },
                             borderColor = if (matchedFavorite != null) {
                                 colors.statusAmber.copy(alpha = 0.35f)
                             } else {
-                                colors.borderSubtle
+                                glassSecondaryBtnBorder
                             },
                             iconTint = if (matchedFavorite != null) {
                                 colors.statusAmber
@@ -1374,12 +1388,12 @@ fun MapPickerScreen(
                         )
                     }
 
-                    // Coordinate summary strip (borderless tonal container, zero nested borders)
+                    // Coordinate summary strip (borderless translucent container)
                     val wgsText = "${CoordinateParser.formatCoordinate(selectedWgs84.latitude)}, " +
                         CoordinateParser.formatCoordinate(selectedWgs84.longitude)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = colors.pillSurface,
+                        color = glassSubSurface,
                         tonalElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1402,7 +1416,7 @@ fun MapPickerScreen(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = colors.brandBlueSoft
+                                        color = colors.brandBlueSoft.copy(alpha = if (colors.isDark) 0.72f else 0.85f)
                                     ) {
                                         Text(
                                             text = "WGS-84",
@@ -1439,7 +1453,7 @@ fun MapPickerScreen(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = colors.cardSurface
+                                                color = ComposeColor.White.copy(alpha = if (colors.isDark) 0.12f else 0.62f)
                                             ) {
                                                 Text(
                                                     text = "GCJ-02",
@@ -1501,6 +1515,8 @@ fun MapPickerScreen(
                                 onConfirmPick(selectedWgs84.latitude, selectedWgs84.longitude, false)
                             },
                             height = 48.dp,
+                            containerColor = glassSecondaryBtnBg,
+                            borderColor = glassSecondaryBtnBorder,
                             modifier = Modifier.weight(0.9f)
                         )
                         VortexPrimaryPillButton(

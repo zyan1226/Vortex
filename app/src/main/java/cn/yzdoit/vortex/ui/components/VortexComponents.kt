@@ -1,17 +1,17 @@
 package cn.yzdoit.vortex.ui.components
 
-import android.os.Build
 import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,6 +21,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -54,46 +57,66 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastCoerceIn
+import androidx.compose.ui.util.fastRoundToInt
+import androidx.compose.ui.util.lerp
 import cn.yzdoit.vortex.R
 import cn.yzdoit.vortex.ui.theme.tabular
 import cn.yzdoit.vortex.ui.theme.vortexColors
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.emptyBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.sign
 
 @Composable
 fun rememberReduceMotionEnabled(): Boolean {
@@ -758,111 +781,59 @@ fun VortexBottomNavBar(
     selectedId: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    backdropLayer: GraphicsLayer? = null,
-    backdropRootOffset: Offset = Offset.Zero,
-    backdropInvalidation: () -> Int = { 0 }
+    backdrop: Backdrop = emptyBackdrop()
 ) {
     if (items.isEmpty()) return
 
     val colors = MaterialTheme.vortexColors
     val density = LocalDensity.current
-    val isInEditMode = LocalView.current.isInEditMode
+    val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val reduceMotion = rememberReduceMotionEnabled()
-    val useLiveBlur = backdropLayer != null &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        !isInEditMode
-
-    var pillRootOffset by remember { mutableStateOf(Offset.Unspecified) }
+    val supportsBlur = rememberSupportsLiquidBlur()
+    val supportsLens = rememberSupportsLiquidLens()
+    val animationScope = rememberCoroutineScope()
 
     val pillWidth = (112.dp * items.size + 10.dp).coerceAtMost(560.dp)
-    val blurRadiusPx = remember(density) { with(density) { 24.dp.toPx() } }
-
     val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-    val indicatorFraction by animateFloatAsState(
-        targetValue = selectedIndex.toFloat(),
-        animationSpec = if (reduceMotion) {
-            snap()
-        } else {
-            spring(dampingRatio = 0.78f, stiffness = 420f)
-        },
-        label = "glassNavIndicator"
+    val latestItems by rememberUpdatedState(items)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+
+    val dockSurfaceColor = vortexGlassSurfaceTint(
+        style = VortexGlassStyle.Dock,
+        supportsBlur = supportsBlur
     )
-
-    val glassBaseColor = when {
-        colors.isDark && useLiveBlur -> Color(0xFF1C2028).copy(alpha = 0.64f)
-        colors.isDark -> Color(0xFF181C24).copy(alpha = 0.82f)
-        useLiveBlur -> Color(0xFFFDFEFF).copy(alpha = 0.66f)
-        else -> Color(0xFFFBFCFE).copy(alpha = 0.84f)
+    val dockHighlight = remember(colors.isDark, supportsLens) {
+        vortexGlassHighlight(isDark = colors.isDark, supportsLens = supportsLens, alpha = 1f)
     }
+    val dockShadow = remember(colors.isDark) {
+        vortexGlassShadow(style = VortexGlassStyle.Dock, isDark = colors.isDark)
+    }
+    val activePillTintOverlay = remember(colors.isDark) {
+        if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f)
+    }
+    val activeDotBorderColor = if (colors.isDark) Color(0xFF161A22) else Color(0xFFFAFAFA)
 
-    val glassSheenBrush = remember(colors.isDark) {
-        if (colors.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.14f),
-                0.42f to Color.White.copy(alpha = 0.04f),
-                1f to Color.Black.copy(alpha = 0.16f)
-            )
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.58f),
-                0.45f to Color.White.copy(alpha = 0.14f),
-                1f to Color(0xFFCBD5E1).copy(alpha = 0.16f)
-            )
+    val tabsBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
+
+    val valueAnimation = remember { Animatable(selectedIndex.toFloat()) }
+    val pressProgressAnimation = remember { Animatable(0f) }
+    val offsetAnimation = remember { Animatable(0f) }
+    val velocityAnimation = remember { Animatable(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedIndex, items.size) {
+        val clampedTarget = selectedIndex.toFloat().coerceIn(0f, (items.size - 1).coerceAtLeast(0).toFloat())
+        if (!isDragging) {
+            if (reduceMotion) {
+                valueAnimation.snapTo(clampedTarget)
+            } else {
+                valueAnimation.animateTo(
+                    targetValue = clampedTarget,
+                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 380f)
+                )
+            }
         }
-    }
-
-    val rimBorderBrush = remember(colors.isDark) {
-        if (colors.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.28f),
-                0.5f to Color.White.copy(alpha = 0.10f),
-                1f to Color.White.copy(alpha = 0.18f)
-            )
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.94f),
-                0.55f to Color.White.copy(alpha = 0.42f),
-                1f to Color(0xFF0F172A).copy(alpha = 0.10f)
-            )
-        }
-    }
-
-    val activeLensBrush = remember(colors.isDark) {
-        if (colors.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.16f),
-                1f to Color.White.copy(alpha = 0.09f)
-            )
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.92f),
-                1f to Color(0xFFF1F5FB).copy(alpha = 0.78f)
-            )
-        }
-    }
-
-    val activeLensBorderBrush = remember(colors.isDark) {
-        if (colors.isDark) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.28f),
-                1f to Color.White.copy(alpha = 0.08f)
-            )
-        } else {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.98f),
-                1f to Color(0xFF0F172A).copy(alpha = 0.06f)
-            )
-        }
-    }
-
-    val dockAmbientShadow = if (colors.isDark) Color(0x66000000) else Color(0x140F172A)
-    val dockSpotShadow = if (colors.isDark) Color(0x80000000) else Color(0x220F172A)
-    val lensAmbientShadow = if (colors.isDark) Color.Transparent else Color(0x0D0F172A)
-    val lensSpotShadow = if (colors.isDark) Color.Transparent else Color(0x1A2866C8)
-    val activeDotBorderColor = if (colors.isDark) {
-        Color(0xFF1C2028)
-    } else {
-        Color(0xFFFDFEFF)
     }
 
     Box(
@@ -872,159 +843,390 @@ fun VortexBottomNavBar(
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .width(pillWidth)
-                .height(60.dp)
-                .onGloballyPositioned { pillRootOffset = it.positionInRoot() }
-                .shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = dockAmbientShadow,
-                    spotColor = dockSpotShadow
-                )
-                .clip(CircleShape)
+                .height(62.dp),
+            contentAlignment = Alignment.CenterStart
         ) {
-            // Layer 1: Live GPU backdrop blur (API 31+ over Compose content only)
-            if (useLiveBlur) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer {
-                            renderEffect = BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)
-                            clip = true
-                            shape = CircleShape
-                        }
-                        .drawBehind {
-                            backdropInvalidation()
-                            if (backdropLayer.size.width > 0 &&
-                                backdropLayer.size.height > 0 &&
-                                pillRootOffset != Offset.Unspecified
-                            ) {
-                                val delta = pillRootOffset - backdropRootOffset
-                                translate(left = -delta.x, top = -delta.y) {
-                                    drawLayer(backdropLayer)
-                                }
-                            }
-                        }
-                )
-            }
+            val maxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val horizontalPaddingPx = with(density) { 4.dp.toPx() }
+            val tabWidthPx = ((maxWidthPx - horizontalPaddingPx * 2f) / items.size).coerceAtLeast(1f)
+            val tabWidth = with(density) { tabWidthPx.toDp() }
 
-            // Layer 2 & 3: Translucent glass tint + Liquid Glass specular sheen
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(glassBaseColor)
-                    .background(glassSheenBrush)
-            )
-
-            // Interactive track with spring-animated sliding glass active lens
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(5.dp)
-            ) {
-                val tabWidth = maxWidth / items.size
-                val tabWidthPx = with(density) { tabWidth.toPx() }
-
-                Box(
-                    modifier = Modifier
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            translationX = indicatorFraction * tabWidthPx
-                        }
-                        .shadow(
-                            elevation = if (colors.isDark) 0.dp else 2.dp,
-                            shape = CircleShape,
-                            clip = false,
-                            ambientColor = lensAmbientShadow,
-                            spotColor = lensSpotShadow
-                        )
-                        .clip(CircleShape)
-                        .background(activeLensBrush)
-                        .border(0.75.dp, activeLensBorderBrush, CircleShape)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .selectableGroup(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    items.forEach { item ->
-                        val isSelected = item.id == selectedId
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val contentColor by animateColorAsState(
-                            targetValue = if (isSelected) colors.brandBlue else colors.textSecondary,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "glassNavContentColor"
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .selectable(
-                                    selected = isSelected,
-                                    role = Role.Tab,
-                                    interactionSource = interactionSource,
-                                    indication = null,
-                                    onClick = { onSelect(item.id) }
-                                )
-                                .pressScale(interactionSource, pressedScale = 0.95f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier.size(width = 28.dp, height = 22.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = item.iconRes),
-                                        contentDescription = item.label,
-                                        tint = contentColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    if (item.showActiveDot) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.statusGreen)
-                                                .border(1.5.dp, activeDotBorderColor, CircleShape)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        lineHeight = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = contentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+            val panelOffset by remember(density, maxWidthPx, reduceMotion) {
+                derivedStateOf {
+                    if (reduceMotion) {
+                        0f
+                    } else {
+                        val fraction = (offsetAnimation.value / maxWidthPx).fastCoerceIn(-1f, 1f)
+                        with(density) {
+                            4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
                         }
                     }
                 }
             }
 
-            // Layer 4: Outer luminous specular rim border
+            // Layer 1: Base visible Liquid Glass capsule + inactive tabs (selectable for tap & a11y)
+            Row(
+                modifier = Modifier
+                    .graphicsLayer {
+                        translationX = panelOffset
+                    }
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { CircleShape },
+                        effects = {
+                            if (supportsBlur) {
+                                vibrancy()
+                                blur(10.dp.toPx())
+                            }
+                            if (supportsLens) {
+                                lens(
+                                    refractionHeight = 16.dp.toPx(),
+                                    refractionAmount = 24.dp.toPx(),
+                                    depthEffect = true
+                                )
+                            }
+                        },
+                        highlight = { dockHighlight },
+                        shadow = { dockShadow },
+                        layerBlock = {
+                            if (!reduceMotion && size.width > 0f) {
+                                val progress = pressProgressAnimation.value
+                                val scale = lerp(1f, 1f + 10.dp.toPx() / size.width, progress)
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                        },
+                        onDrawSurface = {
+                            drawRect(dockSurfaceColor)
+                        }
+                    )
+                    .height(62.dp)
+                    .fillMaxWidth()
+                    .padding(4.dp)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEach { item ->
+                    val isSelected = item.id == selectedId
+                    val interactionSource = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.Tab,
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { latestOnSelect(item.id) }
+                            )
+                            .pressScale(interactionSource, pressedScale = 0.95f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.size(width = 28.dp, height = 22.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = item.iconRes),
+                                    contentDescription = item.label,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (item.showActiveDot) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.statusGreen)
+                                            .border(1.5.dp, activeDotBorderColor, CircleShape)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Layer 2: Hidden accented tabs capture layer for the refracting active lens
+            Row(
+                modifier = Modifier
+                    .clearAndSetSemantics {}
+                    .alpha(0f)
+                    .layerBackdrop(tabsBackdrop)
+                    .graphicsLayer {
+                        translationX = panelOffset
+                    }
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { CircleShape },
+                        effects = {
+                            val progress = pressProgressAnimation.value
+                            if (supportsBlur) {
+                                vibrancy()
+                                blur(10.dp.toPx())
+                            }
+                            if (supportsLens && progress > 0.01f) {
+                                lens(
+                                    refractionHeight = 16.dp.toPx() * progress,
+                                    refractionAmount = 24.dp.toPx() * progress,
+                                    depthEffect = true
+                                )
+                            }
+                        },
+                        highlight = {
+                            val progress = pressProgressAnimation.value
+                            if (progress > 0.01f) {
+                                dockHighlight.copy(alpha = progress)
+                            } else {
+                                null
+                            }
+                        },
+                        shadow = null,
+                        onDrawSurface = {
+                            drawRect(dockSurfaceColor)
+                            drawRect(activePillTintOverlay)
+                        }
+                    )
+                    .height(54.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEach { item ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.size(width = 28.dp, height = 22.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = item.iconRes),
+                                    contentDescription = null,
+                                    tint = colors.brandBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.brandBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Layer 3: Sliding active Liquid Glass lens with press & drag physics
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .border(1.dp, rimBorderBrush, CircleShape)
+                    .padding(horizontal = 4.dp)
+                    .graphicsLayer {
+                        val value = valueAnimation.value
+                        translationX = if (isLtr) {
+                            value * tabWidthPx + panelOffset
+                        } else {
+                            size.width - (value + 1f) * tabWidthPx + panelOffset
+                        }
+                    }
+                    .pointerInput(items.size, tabWidthPx, isLtr, reduceMotion) {
+                        if (items.size <= 1) return@pointerInput
+                        val maxIndex = (items.size - 1).toFloat()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+                            isDragging = true
+                            if (!reduceMotion) {
+                                animationScope.launch {
+                                    pressProgressAnimation.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f)
+                                    )
+                                }
+                            }
+
+                            var moved = false
+                            horizontalDrag(down.id) { change ->
+                                val dragAmount = change.positionChange().x
+                                if (dragAmount != 0f) {
+                                    moved = true
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val deltaIndex = dragAmount / tabWidthPx * if (isLtr) 1f else -1f
+                                    val nextVal = (valueAnimation.value + deltaIndex).fastCoerceIn(0f, maxIndex)
+                                    val vx = velocityTracker.calculateVelocity().x / tabWidthPx
+                                    animationScope.launch {
+                                        valueAnimation.snapTo(nextVal)
+                                        if (!reduceMotion) {
+                                            offsetAnimation.snapTo(offsetAnimation.value + dragAmount)
+                                            velocityAnimation.snapTo(vx.fastCoerceIn(-12f, 12f))
+                                        }
+                                    }
+                                }
+                            }
+
+                            val targetIndex = valueAnimation.value
+                                .fastRoundToInt()
+                                .fastCoerceIn(0, items.lastIndex)
+                            isDragging = false
+
+                            animationScope.launch {
+                                if (reduceMotion) {
+                                    valueAnimation.snapTo(targetIndex.toFloat())
+                                    pressProgressAnimation.snapTo(0f)
+                                    offsetAnimation.snapTo(0f)
+                                    velocityAnimation.snapTo(0f)
+                                } else {
+                                    launch {
+                                        valueAnimation.animateTo(
+                                            targetValue = targetIndex.toFloat(),
+                                            animationSpec = spring(dampingRatio = 0.74f, stiffness = 380f)
+                                        )
+                                    }
+                                    launch {
+                                        pressProgressAnimation.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f)
+                                        )
+                                    }
+                                    launch {
+                                        offsetAnimation.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 1f, stiffness = 300f)
+                                        )
+                                    }
+                                    launch {
+                                        velocityAnimation.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (moved) {
+                                latestOnSelect(latestItems[targetIndex].id)
+                            }
+                        }
+                    }
+                    .drawBackdrop(
+                        backdrop = combinedBackdrop,
+                        shape = { CircleShape },
+                        effects = {
+                            if (supportsLens) {
+                                val p = pressProgressAnimation.value
+                                lens(
+                                    refractionHeight = lerp(4f, 10f, p).dp.toPx(),
+                                    refractionAmount = lerp(6f, 16f, p).dp.toPx(),
+                                    depthEffect = false,
+                                    chromaticAberration = p > 0.05f
+                                )
+                            }
+                        },
+                        highlight = {
+                            val p = pressProgressAnimation.value
+                            if (supportsLens) {
+                                Highlight(
+                                    width = 0.75.dp,
+                                    blurRadius = 0.5.dp,
+                                    alpha = lerp(0.55f, 1f, p),
+                                    style = HighlightStyle.Default(
+                                        color = Color.White.copy(
+                                            alpha = if (colors.isDark) 0.44f else 0.78f
+                                        )
+                                    )
+                                )
+                            } else {
+                                Highlight(
+                                    width = 0.75.dp,
+                                    blurRadius = 0.dp,
+                                    alpha = lerp(0.45f, 0.9f, p),
+                                    style = HighlightStyle.Plain(
+                                        color = Color.White.copy(
+                                            alpha = if (colors.isDark) 0.24f else 0.70f
+                                        )
+                                    )
+                                )
+                            }
+                        },
+                        shadow = {
+                            val p = pressProgressAnimation.value
+                            Shadow(
+                                radius = lerp(8f, 16f, p).dp,
+                                offset = DpOffset(0.dp, lerp(2f, 4f, p).dp),
+                                color = Color.Black.copy(alpha = if (colors.isDark) 0.28f else 0.10f),
+                                alpha = lerp(0.4f, 1f, p)
+                            )
+                        },
+                        innerShadow = {
+                            val p = pressProgressAnimation.value
+                            if (supportsBlur && p > 0.01f) {
+                                InnerShadow(
+                                    radius = (8f * p).dp,
+                                    alpha = p
+                                )
+                            } else {
+                                null
+                            }
+                        },
+                        layerBlock = {
+                            if (!reduceMotion) {
+                                val p = pressProgressAnimation.value
+                                val pressScale = lerp(1f, 1.12f, p)
+                                val velocity = velocityAnimation.value / 10f
+                                scaleX = pressScale / (1f - (velocity * 0.6f).fastCoerceIn(-0.18f, 0.18f))
+                                scaleY = pressScale * (1f - (velocity * 0.2f).fastCoerceIn(-0.12f, 0.12f))
+                            }
+                        },
+                        onDrawSurface = {
+                            val p = pressProgressAnimation.value
+                            val baseTint = if (colors.isDark) {
+                                Color.White.copy(alpha = 0.07f)
+                            } else {
+                                Color.Black.copy(alpha = 0.05f)
+                            }
+                            drawRect(baseTint, alpha = 1f - p * 0.7f)
+                        }
+                    )
+                    .width(tabWidth)
+                    .height(54.dp)
             )
         }
     }
