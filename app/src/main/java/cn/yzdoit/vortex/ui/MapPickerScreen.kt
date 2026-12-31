@@ -118,6 +118,7 @@ import cn.yzdoit.vortex.ui.components.rememberReduceMotionEnabled
 import cn.yzdoit.vortex.ui.theme.tabular
 import cn.yzdoit.vortex.ui.theme.vortexColors
 import com.amap.api.maps.AMap
+import com.amap.api.maps.AMapOptions
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.model.BitmapDescriptor
@@ -148,6 +149,12 @@ private const val REAL_LOCATION_HALO_COLOR = 0x381A73E8
 private const val MOCK_LOCATION_COLOR = 0xFFD84315.toInt()
 private const val MOCK_LOCATION_HALO_COLOR = 0x38D84315
 private const val MAX_QUICK_JUMP_FAVORITES = 10
+
+internal fun resolveAmapType(isSatellite: Boolean, isDarkTheme: Boolean): Int = when {
+    isSatellite -> AMap.MAP_TYPE_SATELLITE
+    isDarkTheme -> AMap.MAP_TYPE_NIGHT
+    else -> AMap.MAP_TYPE_NORMAL
+}
 
 private fun hasAnyLocationPermission(context: Context): Boolean {
     val fineGranted = ContextCompat.checkSelfPermission(
@@ -627,6 +634,18 @@ fun MapPickerScreen(
     )
 
     val colors = MaterialTheme.vortexColors
+    val desiredMapType = resolveAmapType(
+        isSatellite = isSatellite,
+        isDarkTheme = colors.isDark
+    )
+    LaunchedEffect(aMapState, desiredMapType) {
+        val aMap = aMapState ?: return@LaunchedEffect
+        runCatching {
+            if (aMap.mapType != desiredMapType) {
+                aMap.mapType = desiredMapType
+            }
+        }
+    }
     val fallbackBackdropState = rememberOffscreenLayerBackdrop(colors.canvas)
     val mapBackdropState = backdropState ?: fallbackBackdropState
     val mapBackdrop = mapBackdropState.backdrop
@@ -665,7 +684,7 @@ fun MapPickerScreen(
             if (shouldRenderMap) {
                 AmapCanvasHost(
                     isMockRunning = isMockRunning,
-                    isSatellite = isSatellite,
+                    mapType = desiredMapType,
                     initialCenterGcj02 = initialCenterGcj02,
                     realDeviceGcj02 = realDeviceGcj02,
                     hasUserInteracted = hasUserInteracted,
@@ -770,7 +789,7 @@ fun MapPickerScreen(
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             VortexGlassSurface(
@@ -779,6 +798,7 @@ fun MapPickerScreen(
                 style = VortexGlassStyle.SearchBar,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
                     .height(52.dp)
             ) {
                 Row(
@@ -870,8 +890,9 @@ fun MapPickerScreen(
             // Horizontally scrollable quick-jump chips (mock, real, and favorites)
             if (!showSearchResults && (isMockRunning || quickJumpFavorites.isNotEmpty())) {
                 LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 2.dp)
+                    contentPadding = PaddingValues(horizontal = 16.dp)
                 ) {
                     if (isMockRunning) {
                         activeMockGcj02?.let { mockPoint ->
@@ -1015,7 +1036,9 @@ fun MapPickerScreen(
                 visible = locationStatusNotice != null,
                 enter = fadeIn(tween(180)) + expandVertically(tween(180)),
                 exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
-                modifier = Modifier.align(Alignment.CenterHorizontally)
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 14.dp)
             ) {
                 VortexGlassSurface(
                     backdrop = mapBackdrop,
@@ -1034,7 +1057,8 @@ fun MapPickerScreen(
             AnimatedVisibility(
                 visible = showSearchResults && (isSearching || searchError != null || searchResults.isNotEmpty() || searchQuery.isNotBlank()),
                 enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
+                modifier = Modifier.padding(horizontal = 14.dp)
             ) {
                 VortexGlassSurface(
                     backdrop = mapBackdrop,
@@ -1204,11 +1228,10 @@ fun MapPickerScreen(
                         val nextSatellite = !isSatellite
                         isSatellite = nextSatellite
                         runCatching {
-                            aMapState?.mapType = if (nextSatellite) {
-                                AMap.MAP_TYPE_SATELLITE
-                            } else {
-                                AMap.MAP_TYPE_NORMAL
-                            }
+                            aMapState?.mapType = resolveAmapType(
+                                isSatellite = nextSatellite,
+                                isDarkTheme = colors.isDark
+                            )
                         }
                     },
                     modifier = Modifier.size(48.dp)
@@ -1625,7 +1648,7 @@ fun MapPickerScreen(
 @Composable
 private fun AmapCanvasHost(
     isMockRunning: Boolean,
-    isSatellite: Boolean,
+    mapType: Int,
     initialCenterGcj02: LatLngPoint,
     realDeviceGcj02: LatLngPoint?,
     hasUserInteracted: Boolean,
@@ -1642,7 +1665,7 @@ private fun AmapCanvasHost(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val currentIsMockRunning by rememberUpdatedState(isMockRunning)
-    val currentIsSatellite by rememberUpdatedState(isSatellite)
+    val currentMapType by rememberUpdatedState(mapType)
     val currentInitialCenter by rememberUpdatedState(initialCenterGcj02)
     val currentRealDeviceGcj02 by rememberUpdatedState(realDeviceGcj02)
     val currentHasUserInteracted by rememberUpdatedState(hasUserInteracted)
@@ -1655,7 +1678,10 @@ private fun AmapCanvasHost(
     val currentOnMapDisposed by rememberUpdatedState(onMapDisposed)
 
     val mapView = remember(context) {
-        MapView(context).apply {
+        MapView(
+            context,
+            AMapOptions().mapType(mapType)
+        ).apply {
             onCreate(null)
         }
     }
@@ -1679,11 +1705,7 @@ private fun AmapCanvasHost(
             localAMap = aMap
 
             runCatching {
-                aMap.mapType = if (currentIsSatellite) {
-                    AMap.MAP_TYPE_SATELLITE
-                } else {
-                    AMap.MAP_TYPE_NORMAL
-                }
+                aMap.mapType = currentMapType
                 aMap.uiSettings?.apply {
                     isScrollGesturesEnabled = true
                     isZoomGesturesEnabled = true
