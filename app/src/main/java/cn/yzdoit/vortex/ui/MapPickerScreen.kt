@@ -641,9 +641,9 @@ fun MapPickerScreen(
         ComposeColor(0xFF0F172A).copy(alpha = 0.05f)
     }
     val glassSecondaryBtnBg = if (colors.isDark) {
-        ComposeColor.White.copy(alpha = 0.10f)
+        ComposeColor.White.copy(alpha = 0.08f)
     } else {
-        ComposeColor.White.copy(alpha = 0.58f)
+        ComposeColor.White.copy(alpha = 0.34f)
     }
     val glassSecondaryBtnBorder = if (colors.isDark) {
         ComposeColor.White.copy(alpha = 0.18f)
@@ -1373,7 +1373,7 @@ fun MapPickerScreen(
                             containerColor = if (matchedFavorite != null) {
                                 colors.statusAmber.copy(alpha = 0.18f)
                             } else {
-                                ComposeColor.White.copy(alpha = if (colors.isDark) 0.08f else 0.42f)
+                                ComposeColor.White.copy(alpha = if (colors.isDark) 0.07f else 0.26f)
                             },
                             borderColor = if (matchedFavorite != null) {
                                 colors.statusAmber.copy(alpha = 0.35f)
@@ -1453,7 +1453,7 @@ fun MapPickerScreen(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = ComposeColor.White.copy(alpha = if (colors.isDark) 0.12f else 0.62f)
+                                                color = ComposeColor.White.copy(alpha = if (colors.isDark) 0.10f else 0.42f)
                                             ) {
                                                 Text(
                                                     text = "GCJ-02",

@@ -809,7 +809,7 @@ fun VortexBottomNavBar(
         vortexGlassShadow(style = VortexGlassStyle.Dock, isDark = colors.isDark)
     }
     val activePillTintOverlay = remember(colors.isDark) {
-        if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f)
+        if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.34f)
     }
     val activeDotBorderColor = if (colors.isDark) Color(0xFF161A22) else Color(0xFFFAFAFA)
 
@@ -879,7 +879,7 @@ fun VortexBottomNavBar(
                         effects = {
                             if (supportsBlur) {
                                 vibrancy()
-                                blur(10.dp.toPx())
+                                blur(6.dp.toPx())
                             }
                             if (supportsLens) {
                                 lens(
@@ -985,7 +985,7 @@ fun VortexBottomNavBar(
                             val progress = pressProgressAnimation.value
                             if (supportsBlur) {
                                 vibrancy()
-                                blur(10.dp.toPx())
+                                blur(6.dp.toPx())
                             }
                             if (supportsLens && progress > 0.01f) {
                                 lens(

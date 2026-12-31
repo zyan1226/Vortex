@@ -102,7 +102,7 @@ private data class VortexGlassSpec(
 
 private fun VortexGlassStyle.spec(): VortexGlassSpec = when (this) {
     VortexGlassStyle.Dock -> VortexGlassSpec(
-        blurRadius = 10.dp,
+        blurRadius = 6.dp,
         refractionHeight = 16.dp,
         refractionAmount = 24.dp,
         depthEffect = true,
@@ -112,7 +112,7 @@ private fun VortexGlassStyle.spec(): VortexGlassSpec = when (this) {
         shadowAlphaDark = 0.34f
     )
     VortexGlassStyle.SearchBar -> VortexGlassSpec(
-        blurRadius = 14.dp,
+        blurRadius = 8.dp,
         refractionHeight = 14.dp,
         refractionAmount = 22.dp,
         depthEffect = true,
@@ -122,7 +122,7 @@ private fun VortexGlassStyle.spec(): VortexGlassSpec = when (this) {
         shadowAlphaDark = 0.32f
     )
     VortexGlassStyle.Chip -> VortexGlassSpec(
-        blurRadius = 10.dp,
+        blurRadius = 6.dp,
         refractionHeight = 7.dp,
         refractionAmount = 14.dp,
         depthEffect = false,
@@ -132,7 +132,7 @@ private fun VortexGlassStyle.spec(): VortexGlassSpec = when (this) {
         shadowAlphaDark = 0.28f
     )
     VortexGlassStyle.Control -> VortexGlassSpec(
-        blurRadius = 12.dp,
+        blurRadius = 7.dp,
         refractionHeight = 11.dp,
         refractionAmount = 20.dp,
         depthEffect = true,
@@ -142,7 +142,7 @@ private fun VortexGlassStyle.spec(): VortexGlassSpec = when (this) {
         shadowAlphaDark = 0.32f
     )
     VortexGlassStyle.Card -> VortexGlassSpec(
-        blurRadius = 20.dp,
+        blurRadius = 12.dp,
         refractionHeight = 16.dp,
         refractionAmount = 26.dp,
         depthEffect = true,
@@ -152,7 +152,7 @@ private fun VortexGlassStyle.spec(): VortexGlassSpec = when (this) {
         shadowAlphaDark = 0.36f
     )
     VortexGlassStyle.Notice -> VortexGlassSpec(
-        blurRadius = 12.dp,
+        blurRadius = 8.dp,
         refractionHeight = 7.dp,
         refractionAmount = 14.dp,
         depthEffect = false,
@@ -235,37 +235,37 @@ internal fun vortexGlassSurfaceTint(
     val colors = MaterialTheme.vortexColors
     return when (style) {
         VortexGlassStyle.Dock -> when {
-            colors.isDark && supportsBlur -> Color(0xFF141820).copy(alpha = 0.48f)
+            colors.isDark && supportsBlur -> Color(0xFF141820).copy(alpha = 0.30f)
             colors.isDark -> Color(0xFF141820).copy(alpha = 0.88f)
-            supportsBlur -> Color(0xFFFAFAFA).copy(alpha = 0.42f)
+            supportsBlur -> Color(0xFFFAFAFA).copy(alpha = 0.24f)
             else -> Color(0xFFFAFAFA).copy(alpha = 0.88f)
         }
         VortexGlassStyle.SearchBar -> when {
-            colors.isDark && supportsBlur -> Color(0xFF161A22).copy(alpha = 0.56f)
+            colors.isDark && supportsBlur -> Color(0xFF161A22).copy(alpha = 0.34f)
             colors.isDark -> Color(0xFF161A22).copy(alpha = 0.90f)
-            supportsBlur -> Color.White.copy(alpha = 0.54f)
+            supportsBlur -> Color.White.copy(alpha = 0.28f)
             else -> Color.White.copy(alpha = 0.90f)
         }
         VortexGlassStyle.Chip -> when {
-            colors.isDark && supportsBlur -> Color(0xFF161A22).copy(alpha = 0.54f)
+            colors.isDark && supportsBlur -> Color(0xFF161A22).copy(alpha = 0.32f)
             colors.isDark -> Color(0xFF161A22).copy(alpha = 0.88f)
-            supportsBlur -> Color.White.copy(alpha = 0.52f)
+            supportsBlur -> Color.White.copy(alpha = 0.26f)
             else -> Color.White.copy(alpha = 0.88f)
         }
         VortexGlassStyle.Control -> when {
-            colors.isDark && supportsBlur -> Color(0xFF161A22).copy(alpha = 0.54f)
+            colors.isDark && supportsBlur -> Color(0xFF161A22).copy(alpha = 0.32f)
             colors.isDark -> Color(0xFF161A22).copy(alpha = 0.90f)
-            supportsBlur -> Color.White.copy(alpha = 0.52f)
+            supportsBlur -> Color.White.copy(alpha = 0.26f)
             else -> Color.White.copy(alpha = 0.90f)
         }
         VortexGlassStyle.Card -> when {
-            colors.isDark && supportsBlur -> Color(0xFF141820).copy(alpha = 0.68f)
+            colors.isDark && supportsBlur -> Color(0xFF141820).copy(alpha = 0.44f)
             colors.isDark -> Color(0xFF141820).copy(alpha = 0.94f)
-            supportsBlur -> Color.White.copy(alpha = 0.66f)
+            supportsBlur -> Color.White.copy(alpha = 0.38f)
             else -> Color.White.copy(alpha = 0.94f)
         }
         VortexGlassStyle.Notice -> colors.darkPill.copy(
-            alpha = if (supportsBlur) 0.74f else 0.92f
+            alpha = if (supportsBlur) 0.58f else 0.92f
         )
     }
 }
